@@ -1,0 +1,58 @@
+name: Nightly
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate syntax
+        run: |
+          python -m py_compile __init__.py
+          python -m py_compile hkx/__init__.py
+          python -m py_compile hkx/types.py
+          python -m py_compile hkx/reader.py
+          python -m py_compile hkx/writer.py
+          python -m py_compile operators/__init__.py
+          python -m py_compile operators/import_hkx.py
+          python -m py_compile operators/export_hkx.py
+          python -m py_compile panels/__init__.py
+          python -m py_compile panels/shape_panel.py
+
+      - name: Package add-on
+        run: |
+          mkdir -p dist/lu_physics
+          cp -r __init__.py blender_manifest.toml hkx/ operators/ panels/ dist/lu_physics/
+          find dist/ -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+          find dist/ -name '*.pyc' -delete 2>/dev/null || true
+          cd dist && zip -r ../lu_physics-nightly.zip lu_physics/
+
+      - name: Create or update pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Build
+          body: |
+            Automated build from the latest commit on main.
+            **This is a pre-release** — use tagged releases for stable versions.
+
+            ### Install
+            1. Download `lu_physics-nightly.zip` below
+            2. In Blender: **Edit > Preferences > Add-ons > Install**
+            3. Select the zip and enable "LU Physics"
+          files: lu_physics-nightly.zip
+          prerelease: true
+          make_latest: false
