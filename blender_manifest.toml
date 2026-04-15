@@ -7,7 +7,7 @@ tagline = "Havok collision authoring for LEGO Universe"
 maintainer = "LU-Rebuilt"
 type = "add-on"
 
-blender_version_min = "4.2.0"
+blender_version_min = "3.1.0"
 
 [permissions]
 files = "Import/export HKX files from disk"

@@ -4,12 +4,12 @@ Blender add-on for authoring Havok HKX collision files for LEGO Universe.
 
 Import existing HKX files as editable Blender objects, hand-author collision shapes from scratch, or do both — import, edit, and re-export.
 
+Requires **Blender 3.1** or newer (compatible with [LU Toolbox](https://github.com/Squareville/lu-toolbox)).
+
 ## Install
 
-### Blender 4.2+
-
 1. Download `lu_physics.zip` from the [latest release](https://github.com/LU-Rebuilt/blender-lu-physics/releases/latest)
-2. In Blender: **Edit > Preferences > Add-ons > Install from Disk**
+2. In Blender: **Edit > Preferences > Add-ons > Install** (or **Install from Disk** in 4.2+)
 3. Select the downloaded zip
 4. Enable "LU Physics" in the add-on list
 
@@ -18,14 +18,14 @@ Import existing HKX files as editable Blender objects, hand-author collision sha
 Clone or download the repo and symlink/copy it into your Blender add-ons directory:
 
 ```
-# Linux
-ln -s /path/to/blender-lu-physics ~/.config/blender/4.2/scripts/addons/lu_physics
+# Linux (replace 3.6 with your Blender version)
+ln -s /path/to/blender-lu-physics ~/.config/blender/3.6/scripts/addons/lu_physics
 
 # Windows (PowerShell, as admin)
-New-Item -ItemType Junction -Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\lu_physics" -Target "C:\path\to\blender-lu-physics"
+New-Item -ItemType Junction -Path "$env:APPDATA\Blender Foundation\Blender\3.6\scripts\addons\lu_physics" -Target "C:\path\to\blender-lu-physics"
 
 # macOS
-ln -s /path/to/blender-lu-physics ~/Library/Application\ Support/Blender/4.2/scripts/addons/lu_physics
+ln -s /path/to/blender-lu-physics ~/Library/Application\ Support/Blender/3.6/scripts/addons/lu_physics
 ```
 
 Then enable "LU Physics" in Blender's add-on preferences.
