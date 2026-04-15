@@ -1,0 +1,13 @@
+schema_version = "1.0.0"
+
+id = "lu_hkx_tools"
+version = "1.0.0"
+name = "LU HKX Tools"
+tagline = "Import/export Havok HKX collision files for LEGO Universe"
+maintainer = "LU-Rebuilt"
+type = "add-on"
+
+blender_version_min = "4.2.0"
+
+[permissions]
+files = "Import/export HKX files from disk"
