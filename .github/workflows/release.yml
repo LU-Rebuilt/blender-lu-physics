@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Validate syntax
+        run: |
+          python -m py_compile __init__.py
+          python -m py_compile hkx/__init__.py
+          python -m py_compile hkx/types.py
+          python -m py_compile hkx/reader.py
+          python -m py_compile hkx/writer.py
+          python -m py_compile operators/__init__.py
+          python -m py_compile operators/import_hkx.py
+          python -m py_compile operators/export_hkx.py
+          python -m py_compile panels/__init__.py
+          python -m py_compile panels/shape_panel.py
+
+      - name: Package add-on
+        run: |
+          mkdir -p dist/lu_physics
+          cp -r __init__.py blender_manifest.toml hkx/ operators/ panels/ dist/lu_physics/
+          # Clean up pycache
+          find dist/ -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
+          find dist/ -name '*.pyc' -delete 2>/dev/null || true
+          cd dist && zip -r ../lu_physics.zip lu_physics/
+
+      - name: Generate release notes
+        id: notes
+        run: |
+          # Find previous tag
+          PREV_TAG=$(git tag --sort=-creatordate | grep '^v' | head -2 | tail -1)
+          if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "${GITHUB_REF#refs/tags/}" ]; then
+            RANGE="HEAD"
+          else
+            RANGE="${PREV_TAG}..HEAD"
+          fi
+
+          {
+            echo 'NOTES<<NOTES_EOF'
+
+            # Features
+            FEATS=$(git log "$RANGE" --pretty=format:"%s" 2>/dev/null | grep -i "^feat" | sed 's/^feat[:(]//' | sed 's/^[[:space:]]*/- /' || true)
+            if [ -n "$FEATS" ]; then
+              echo "### Features"
+              echo "$FEATS"
+              echo ""
+            fi
+
+            # Fixes
+            FIXES=$(git log "$RANGE" --pretty=format:"%s" 2>/dev/null | grep -i "^fix" | sed 's/^fix[:(]//' | sed 's/^[[:space:]]*/- /' || true)
+            if [ -n "$FIXES" ]; then
+              echo "### Bug Fixes"
+              echo "$FIXES"
+              echo ""
+            fi
+
+            # Other
+            OTHER=$(git log "$RANGE" --pretty=format:"%s" 2>/dev/null | grep -iv "^feat\|^fix" | sed 's/^/- /' || true)
+            if [ -n "$OTHER" ]; then
+              echo "### Other Changes"
+              echo "$OTHER"
+              echo ""
+            fi
+
+            echo "---"
+            echo ""
+            echo "### Install"
+            echo "1. Download \`lu_physics.zip\` below"
+            echo "2. In Blender: **Edit > Preferences > Add-ons > Install from Disk**"
+            echo "3. Select the zip and enable \"LU Physics\""
+
+            echo 'NOTES_EOF'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: lu_physics.zip
+          body: ${{ steps.notes.outputs.NOTES }}
+          draft: false
+          prerelease: false

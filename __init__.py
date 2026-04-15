@@ -1,4 +1,4 @@
-# LU HKX Tools — Blender add-on for LEGO Universe Havok collision authoring.
+# LU Physics — Blender add-on for LEGO Universe Havok collision authoring.
 #
 # Import existing HKX files as editable Blender objects, or hand-author
 # collision shapes from scratch and export them as Havok binary packfiles.
@@ -17,12 +17,12 @@
 #   - Import -> edit -> re-export existing collision data
 
 bl_info = {
-    "name": "LU HKX Tools",
+    "name": "LU Physics",
     "author": "LU-Rebuilt",
     "version": (1, 0, 0),
     "blender": (4, 2, 0),
     "location": "File > Import/Export, Properties > Object > HKX Collision",
-    "description": "Import/export Havok HKX collision files for LEGO Universe",
+    "description": "Havok collision authoring for LEGO Universe",
     "category": "Import-Export",
 }
 

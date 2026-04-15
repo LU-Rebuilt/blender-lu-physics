@@ -1,0 +1,133 @@
+# LU Physics
+
+Blender add-on for authoring Havok HKX collision files for LEGO Universe.
+
+Import existing HKX files as editable Blender objects, hand-author collision shapes from scratch, or do both — import, edit, and re-export.
+
+## Install
+
+### Blender 4.2+
+
+1. Download `lu_physics.zip` from the [latest release](https://github.com/LU-Rebuilt/blender-lu-physics/releases/latest)
+2. In Blender: **Edit > Preferences > Add-ons > Install from Disk**
+3. Select the downloaded zip
+4. Enable "LU Physics" in the add-on list
+
+### Manual install
+
+Clone or download the repo and symlink/copy it into your Blender add-ons directory:
+
+```
+# Linux
+ln -s /path/to/blender-lu-physics ~/.config/blender/4.2/scripts/addons/lu_physics
+
+# Windows (PowerShell, as admin)
+New-Item -ItemType Junction -Path "$env:APPDATA\Blender Foundation\Blender\4.2\scripts\addons\lu_physics" -Target "C:\path\to\blender-lu-physics"
+
+# macOS
+ln -s /path/to/blender-lu-physics ~/Library/Application\ Support/Blender/4.2/scripts/addons/lu_physics
+```
+
+Then enable "LU Physics" in Blender's add-on preferences.
+
+## Usage
+
+### Importing existing HKX files
+
+**File > Import > Havok HKX (.hkx)**
+
+This creates Blender objects representing the collision shapes:
+
+| HKX Shape | Blender Object |
+|---|---|
+| BoxShape | Cube mesh scaled to half-extents |
+| SphereShape | UV Sphere with radius |
+| CapsuleShape | Cylinder with radius/length |
+| CylinderShape | Cylinder with radius/length |
+| ConvexVerticesShape | Convex hull mesh |
+| SimpleMeshShape | Triangle mesh |
+| ListShape | Empty parent with children |
+| MoppBvTreeShape | Empty parent (BVH wrapper) |
+| TransformShape | Empty with transform |
+| ConvexTranslateShape | Empty with translation offset |
+
+All imported objects are tagged with HKX properties so they can be re-exported.
+
+### Hand-authoring collision
+
+There are three approaches depending on what you're building:
+
+#### Simple primitives (boxes, spheres)
+
+Best for brick models, furniture, simple props.
+
+1. Add a **Cube** or other mesh in Blender
+2. Scale it to match the collision volume you want
+3. In **Properties > Object > HKX Collision**, set **Shape Type** to "Box" (or Sphere, Capsule, etc.)
+4. Check **Rigid Body Root**
+5. Set friction/restitution as needed
+6. **File > Export > Havok HKX**
+
+#### Mesh collision
+
+Best for terrain, complex architecture, anything where collision needs to match art geometry.
+
+1. Model your collision mesh (can be simpler than the render mesh)
+2. Set **Shape Type** to "Triangle Mesh"
+3. Check **Rigid Body Root**
+4. Export
+
+#### Mixed primitives and meshes
+
+Best for large scenes, complex objects that need both precise and approximate collision.
+
+1. Create an **Empty** and set its shape type to "List Container" or "MOPP Tree"
+2. Parent your collision shapes underneath:
+   - Some children can be **Box** (simple walls, platforms)
+   - Some can be **Convex Hull** (irregular but convex shapes)
+   - Some can be **Triangle Mesh** (complex terrain)
+3. Position children using normal Blender transforms
+4. Check **Rigid Body Root** on the parent Empty
+5. Export — children become child shapes in the HKX hierarchy
+
+### Quick-assign shapes
+
+Right-click any object in the 3D viewport for the **HKX Shape** menu to quickly set shape types on selected objects.
+
+### Properties panel
+
+Select any object and open **Properties > Object > HKX Collision** to configure:
+
+- **Shape Type** — what Havok shape this object represents
+- **Convex Radius** — padding around the shape surface (Havok uses this for collision margin)
+- **Rigid Body Root** — marks this as the top of a rigid body hierarchy
+- **Motion Type** — Fixed (static), Dynamic (simulated), or Keyframed (animated)
+- **Mass** — mass in kg (0 = static/infinite mass, which is most LU objects)
+- **Friction / Restitution** — surface physics material
+- **Collision Filter** — bitfield for collision layer/group filtering
+
+### Exporting
+
+**File > Export > Havok HKX (.hkx)**
+
+Options:
+- **Scope**: Selected objects only, entire scene, or active collection
+
+The exporter finds all objects marked as **Rigid Body Root**, builds their shape hierarchies from the Blender parent-child relationships, and writes a Havok 7.1 binary packfile.
+
+## Shape types reference
+
+| Shape Type | When to use |
+|---|---|
+| **Box** | Walls, platforms, crates, bricks — anything roughly box-shaped |
+| **Sphere** | Balls, round objects, trigger volumes |
+| **Capsule** | Character shapes, poles, elongated round objects |
+| **Cylinder** | Pillars, pipes, round platforms |
+| **Convex Hull** | Irregular shapes that are still convex (no holes/concavities) |
+| **Triangle Mesh** | Complex geometry, terrain, anything with concavities |
+| **List Container** | Parent that groups multiple child shapes into one rigid body |
+| **MOPP Tree** | Like List but wrapped in a BVH tree (standard for LU) |
+
+## File format
+
+The add-on reads and writes Havok binary packfile format (magic `0x57E0E057`), versions 5 and 7. This is the format used by LEGO Universe for all `.hkx` collision files. Field offsets are verified against the original client binary via Ghidra reverse engineering.
