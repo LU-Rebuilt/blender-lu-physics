@@ -30,7 +30,7 @@ from ..hkx.types import (
     ParseResult, Vec4, Quat, Transform, FourTransposedPoints, Triangle,
     MaterialInfo, MotionInfo, MotionState, MotionType,
 )
-from ..hkx.writer import write_hkx
+from ..hkx.writer import write_hkx, HkxWriteError
 
 
 def _matrix_to_hk_transform(m: Matrix) -> Transform:
@@ -297,14 +297,21 @@ def _build_rigid_body(obj: bpy.types.Object) -> RigidBodyInfo | None:
     rb.motion.motion_state.center_of_mass_1 = rb.position
     rb.motion.motion_state.center_of_mass_local = Vec4()
 
-    # Default damping/velocity
-    rb.motion.motion_state.max_linear_velocity = 127
-    rb.motion.motion_state.max_angular_velocity = 127
-    rb.motion.gravity_factor = 1.0 if mt == "DYNAMIC" else 0.0
+    # Velocity limits (m/s, rad/s) and gravity factor as every LU body has
+    # them: 200 is saved as hkUFloat8 code 127 (202.8).
+    rb.motion.motion_state.max_linear_velocity = 200.0
+    rb.motion.motion_state.max_angular_velocity = 200.0
+    rb.motion.gravity_factor = 1.0
 
     rb.damage_multiplier = 1.0
 
     return rb
+
+
+def _has_mopp(rigid_bodies) -> bool:
+    def walk(shape):
+        return shape.type == ShapeType.Mopp or any(walk(c) for c in shape.children)
+    return any(walk(rb.shape) for rb in rigid_bodies)
 
 
 class HKX_OT_Export(bpy.types.Operator, ExportHelper):
@@ -364,12 +371,17 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
             physics_data=[pd],
         )
 
-        if write_hkx(self.filepath, result):
-            self.report({"INFO"}, f"Exported {len(rigid_bodies)} rigid bodies to HKX")
-            return {"FINISHED"}
-        else:
-            self.report({"ERROR"}, "Failed to write HKX file")
+        try:
+            write_hkx(self.filepath, result)
+        except (HkxWriteError, OSError) as e:
+            self.report({"ERROR"}, f"Failed to write HKX file: {e}")
             return {"CANCELLED"}
+        msg = f"Exported {len(rigid_bodies)} rigid bodies to HKX (Havok 7.1)"
+        if _has_mopp(rigid_bodies):
+            # MOPP code cannot be built here; the writer puts the child in the tree's place
+            msg += "; MOPP containers were written as their child shapes"
+        self.report({"INFO"}, msg)
+        return {"FINISHED"}
 
 
 CLASSES = [HKX_OT_Export]

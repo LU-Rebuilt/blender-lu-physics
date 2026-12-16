@@ -138,7 +138,7 @@ def _create_shape_object(shape: ShapeInfo, collection: bpy.types.Collection,
             obj.hkx.shape_type = "CONVEX"
             obj.hkx.radius = shape.radius
 
-    elif shape.type in (ShapeType.SimpleContainer, ShapeType.ExtendedMesh):
+    elif shape.type in (ShapeType.SimpleContainer, ShapeType.ExtendedMesh, ShapeType.Triangle):
         verts = [(v.x, v.y, v.z) for v in shape.plane_equations]
         faces = [(t.a, t.b, t.c) for t in shape.triangles]
         if verts:

@@ -1,7 +1,8 @@
-# HKX data types for Havok 5.5/7.1 physics files (LEGO Universe).
+# HKX physics data types (LEGO Universe).
 #
-# Pure Python equivalent of lu-assets/src/havok/types/hkx_types.h.
-# These types are format-independent and used by both the reader and writer.
+# Python equivalent of lu-assets src/havok/types/hkx_types.h: the same model
+# for every Havok version the reader handles (4.5, 5.1, 6.5, 7.0, 7.1), used
+# by both the reader and the 7.1 writer.
 
 from __future__ import annotations
 from dataclasses import dataclass, field
@@ -79,32 +80,6 @@ SHAPE_TYPE_CLASS: dict[ShapeType, str] = {
     ShapeType.ExtendedMesh: "hkpStorageExtendedMeshShape",
 }
 
-# Havok class signatures (CRC32) for binary packfile classnames section
-CLASS_SIGNATURES: dict[str, int] = {
-    "hkClass": 0x14425E51,
-    "hkClassMember": 0x4A986551,
-    "hkClassEnum": 0x8A3609CF,
-    "hkClassEnumItem": 0xCE6F8A6C,
-    "hkRootLevelContainer": 0x2772C11E,
-    "hkpPhysicsData": 0xC2A461E4,
-    "hkpPhysicsSystem": 0xFF724C17,
-    "hkpRigidBody": 0xAA8C3B19,
-    "hkpBoxShape": 0x3444D2D5,
-    "hkpSphereShape": 0x0795D9FA,
-    "hkpCapsuleShape": 0x06D47650,
-    "hkpCylinderShape": 0x3E463C3A,
-    "hkpConvexVerticesShape": 0x4E8AB2B7,
-    "hkpConvexTransformShape": 0xAE3E5017,
-    "hkpConvexTranslateShape": 0x5BA0A5F7,
-    "hkpListShape": 0xA1937CBD,
-    "hkpTransformShape": 0x787EF513,
-    "hkpMoppBvTreeShape": 0x90B29D39,
-    "hkpMoppCode": 0x924C2661,
-    "hkpSimpleMeshShape": 0x16B3C811,
-    "hkpStorageExtendedMeshShape": 0x5DB9A717,
-}
-
-
 @dataclass
 class Vec4:
     x: float = 0.0
@@ -152,6 +127,16 @@ class Triangle:
 
 
 @dataclass
+class MoppCode:
+    """The hkpMoppCode of an hkpMoppBvTreeShape (hkMoppCode in 4.5). Every LU
+    version keeps info.offset at +16 and data at +32; buildType (+44) exists
+    from 6.5. The writer writes it back unchanged."""
+    offset: Vec4 = field(default_factory=Vec4)  # hkpMoppCodeCodeInfo::offset (w = 1/scale)
+    data: bytes = b""                            # the MOPP byte code
+    build_type: int = 2                          # WITH_CHUNK_SUBDIVISION 0, WITHOUT 1, NOT_SET 2
+
+
+@dataclass
 class ShapeInfo:
     type: ShapeType = ShapeType.Unknown
     class_name: str = ""
@@ -192,6 +177,7 @@ class ShapeInfo:
 
     # hkpMoppBvTreeShape
     mopp_code_offset: int = 0
+    mopp_code: Optional[MoppCode] = None
 
     # hkpListShape
     disable_welding: bool = False
@@ -201,7 +187,7 @@ class ShapeInfo:
     list_aabb_half_extents: Vec4 = field(default_factory=Vec4)
     list_aabb_center: Vec4 = field(default_factory=Vec4)
 
-    # hkpSimpleMeshShape / ExtendedMesh
+    # hkpSimpleMeshShape radius / hkpStorageExtendedMeshShape triangleRadius
     mesh_radius: float = 0.0
     welding_type: int = 0
     num_triangles: int = 0
@@ -232,8 +218,10 @@ class MotionState:
     object_radius: float = 0.0
     linear_damping: float = 0.0
     angular_damping: float = 0.0
-    max_linear_velocity: float = 0.0
-    max_angular_velocity: float = 0.0
+    # m/s and rad/s. Saved as hkUFloat8 from Havok 5.1; 200 encodes to code
+    # 127 (202.8), which every LU 5.1-7.1 rigid body holds.
+    max_linear_velocity: float = 200.0
+    max_angular_velocity: float = 200.0
     deactivation_class: int = 0
 
 
