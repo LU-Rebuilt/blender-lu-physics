@@ -130,11 +130,19 @@ The exporter finds all objects marked as **Rigid Body Root**, builds their shape
 
 ## File format
 
-The add-on reads Havok binary packfiles (magic `0x57E0E057`) from every Havok
-version LEGO Universe ships: 4.5.0-r1, 5.1.0-r1, 6.5.0-r1, 7.0.0-r1 and
-7.1.0-r1. It writes Havok-7.1.0-r1 packfiles (packfile version 7). Other
-versions, other layout rules and tagged `.hkx` files are rejected with an
-error.
+The add-on reads every kind of `.hkx` that LEGO Universe ships.
+
+Binary packfiles (magic `0x57E0E057`) from every Havok version LU uses:
+4.5.0-r1, 5.1.0-r1, 6.5.0-r1, 7.0.0-r1 and 7.1.0-r1.
+
+Tagged binary files (magic `0xCAB00D1E`; `hkx/tagged.py`), read with the
+client's own stream rules.
+
+It writes Havok-7.1.0-r1 packfiles (packfile version 7). These are rejected
+with an error:
+- other Havok versions;
+- other layout rules;
+- tagged streams the client could not read either.
 
 Members are found by name in `hkx/hk_layouts.py`, which holds each version's
 class layouts. The layouts come from the hkClass tables of the 1.10.64 client
@@ -146,13 +154,20 @@ The written files follow LU's own 7.1 files:
 - the root container comes first and the header names it;
 - `gravityFactor` is an hkHalf;
 - velocity limits are hkUFloat8 codes from the client's table;
-- MOPP code read from a file is written back unchanged.
+- MOPP code read from a file is written back unchanged;
+- the version field ends in 0xFF and the section tags carry the same 0xFF
+  byte, so the written file round-trips byte for byte through lu-assets'
+  packfile container.
 
 Every LU packfile with physics (6,306 files across the five versions) has been
 read and written back with this add-on's reader and writer. In each case
 lu-assets read the same rigid bodies and shapes from the written file as from
 the original, and the written file passed lu-assets' `hkx_corpus_check`
-checks: class signatures, object sizes, pointer slots and header.
+checks: class signatures, object sizes, pointer slots, header and container
+round trip. The same holds for the 1,101 LU tagged files with physics: the
+add-on reads them, writes them as 7.1, and lu-assets reads the written
+files back the same.
+
 ## Tests
 
 The `hkx` package does not need Blender, so its tests run with plain Python:
@@ -162,6 +177,6 @@ python -m unittest discover -s tests -v
 ```
 
 Set `LU_HKX_CORPUS` to an `hkx-corpus.tsv` listing (one row per file, with an
-`abs_path` column) to also read every LU packfile in it and write its physics
-back.
+`abs_path` column) to also read every LU packfile and tagged file in it and
+write its physics back.
 

@@ -28,6 +28,7 @@ jobs:
           python -m py_compile hkx/writer.py
           python -m py_compile hkx/hk_classes.py
           python -m py_compile hkx/hk_layouts.py
+          python -m py_compile hkx/tagged.py
           python -m py_compile operators/__init__.py
           python -m py_compile operators/import_hkx.py
           python -m py_compile operators/export_hkx.py

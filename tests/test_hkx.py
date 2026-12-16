@@ -2,7 +2,7 @@
 
 Set LU_HKX_CORPUS to an hkx-corpus.tsv (md5, container, havok_version,
 file_version, size, sd0, example_client_path, abs_path) to also read every
-LU packfile in it and write its physics back."""
+LU packfile and tagged file in it and write its physics back."""
 
 import csv
 import os
@@ -73,6 +73,7 @@ class Writer(unittest.TestCase):
         cn_start = struct.unpack_from("<I", data, 64 + 20)[0]
         self.assertEqual(data[cn_start + name_off:].split(b"\0")[0], b"hkRootLevelContainer")
         self.assertEqual(data[64 + 19], 0xFF)
+        self.assertEqual(data[55], 0xFF)
 
     def test_rigid_body_round_trip(self):
         _, r = _round_trip(_body(ShapeInfo(type=ShapeType.Box, radius=0.05, half_extents=Vec4(1, 2, 3, 0)),
@@ -140,6 +141,124 @@ class Writer(unittest.TestCase):
         r = read_hkx(struct.pack("<II", 0xCAB00D1E, 0xD011FACE) + b"\0" * 64)
         self.assertFalse(r.success)
         self.assertIn("Tagged", r.error)
+        self.assertIn("unexpected tag 0", r.error)
+
+
+class _Tagged:
+    """Builds a tagged binary file the way Havok's tagfile writer does."""
+
+    def __init__(self):
+        self.b = bytearray(struct.pack("<II", 0xCAB00D1E, 0xD011FACE))
+        self.pool = ["", ""]
+        self.types = []
+
+    def vi(self, v):
+        u = abs(v)
+        first = ((u & 0x3F) << 1) | (1 if v < 0 else 0)
+        u >>= 6
+        self.b.append(first | (0x80 if u else 0))
+        while u:
+            byte = u & 0x7F
+            u >>= 7
+            self.b.append(byte | (0x80 if u else 0))
+
+    def s(self, text):
+        if text in self.pool[1:]:
+            self.vi(-self.pool.index(text, 1))
+            return
+        self.vi(len(text))
+        self.b += text.encode("latin-1")
+        self.pool.append(text)
+
+    def f(self, *vals):
+        self.b += struct.pack(f"<{len(vals)}f", *vals)
+
+    def type(self, name, parent, members):
+        self.vi(2)
+        self.s(name)
+        self.vi(0)
+        self.vi(parent)
+        self.vi(len(members))
+        for m in members:
+            self.s(m[0])
+            self.vi(m[1])
+            if m[1] & 0x20:
+                self.vi(m[2])
+            if m[1] & 0x0F in (8, 9):
+                self.s(m[3] if len(m) > 3 else "")
+        flat = (self.types[parent - 1][1] if parent else 0) + len(members)
+        self.types.append((name, flat))
+        return len(self.types)
+
+    def obj(self, tag, ti, bits):
+        self.vi(tag)
+        self.vi(ti)
+        n = self.types[ti - 1][1]
+        bm = bytearray((n + 7) // 8)
+        for i in bits:
+            bm[i // 8] |= 1 << (i % 8)
+        self.b += bm
+
+
+class Tagged(unittest.TestCase):
+    def test_physics_tree(self):
+        t = _Tagged()
+        t.vi(1); t.vi(0)
+        shape = t.type("hkpShape", 0, [("userData", 2), ("type", 0)])
+        convex = t.type("hkpConvexShape", shape, [("radius", 3)])
+        box = t.type("hkpBoxShape", convex, [("halfExtents", 4)])
+        mat = t.type("hkpMaterial", 0, [("responseType", 2), ("friction", 3), ("restitution", 3)])
+        ms = t.type("hkMotionState", 0, [("transform", 7), ("maxLinearVelocity", 1)])
+        motion = t.type("hkpMotion", 0, [("type", 1), ("motionState", 9, 0, "hkMotionState"),
+                                          ("deactivationRefPosition", 0x24, 2), ("gravityFactor", 3)])
+        coll = t.type("hkpCdBody", 0, [("shape", 8, 0, "hkpShape")])
+        rb = t.type("hkpRigidBody", 0, [("name", 10), ("collidable", 9, 0, "hkpCdBody"),
+                                         ("material", 9, 0, "hkpMaterial"), ("motion", 9, 0, "hkpMotion")])
+        system = t.type("hkpPhysicsSystem", 0, [("rigidBodies", 0x18, 0, "hkpRigidBody"), ("active", 1)])
+        data = t.type("hkpPhysicsData", 0, [("systems", 0x18, 0, "hkpPhysicsSystem")])
+        t.obj(3, data, [0]); t.vi(1)
+        t.obj(3, system, [0, 1]); t.vi(2)
+        for i in range(2):
+            t.obj(3, rb, [0, 1, 2, 3]); t.s(f"body{i}")
+            t.obj(3, coll, [0])
+            if i == 0:
+                t.obj(4, box, [2, 3]); t.f(0.05); t.f(1, 2, 3, 0)   # remembered as 0
+            else:
+                t.vi(5); t.vi(0)                                       # the same box
+            t.obj(3, mat, [1, 2]); t.f(0.5, 0.4)
+            t.obj(3, motion, [0, 1, 2, 3]); t.b.append(5)
+            t.obj(3, ms, [0, 1]); t.f(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 7, 8, 9, 1); t.b.append(127)
+            t.vi(3); t.f(1, 2, 3, 4, 5, 6)                             # vec4 tuple: count 3
+            t.f(1.0)
+        t.b.append(1)                                                  # active
+        r = read_hkx(bytes(t.b))
+        self.assertTrue(r.success, r.error)
+        bodies = r.physics_data[0].systems[0].rigid_bodies
+        self.assertEqual([b.name for b in bodies], ["body0", "body1"])
+        b = bodies[1]
+        self.assertEqual(b.shape.type, ShapeType.Box)
+        self.assertEqual(b.shape.half_extents.z, 3)
+        self.assertEqual(b.shape_offset, bodies[0].shape_offset)
+        self.assertEqual(b.motion.type, MotionType.Fixed)
+        self.assertAlmostEqual(b.motion.motion_state.max_linear_velocity, 202.8, places=3)
+        self.assertEqual(b.position.y, 8)
+        self.assertEqual(b.motion.deactivation_ref_position[1].x, 4)
+        self.assertEqual(b.motion.deactivation_ref_position[1].w, 0)
+        self.assertEqual(b.material.response_type, 0)   # absent: zero
+        self.assertAlmostEqual(b.material.friction, 0.5)
+        self.assertEqual(b.motion.gravity_factor, 1.0)
+        back = read_hkx(build_hkx(r))                    # written as a 7.1 packfile
+        self.assertTrue(back.success, back.error)
+        self.assertEqual(len(back.physics_data[0].systems[0].rigid_bodies), 2)
+
+    def test_truncated(self):
+        t = _Tagged()
+        t.vi(1); t.vi(0)
+        box = t.type("hkpBoxShape", 0, [("halfExtents", 4)])
+        t.obj(3, box, [0]); t.f(1)
+        r = read_hkx(bytes(t.b))
+        self.assertFalse(r.success)
+        self.assertIn("unexpected end of file", r.error)
 
 
 @unittest.skipUnless(os.environ.get("LU_HKX_CORPUS"), "set LU_HKX_CORPUS to an hkx-corpus.tsv")
@@ -147,7 +266,7 @@ class Corpus(unittest.TestCase):
     def test_every_packfile(self):
         failures = []
         for row in csv.DictReader(open(os.environ["LU_HKX_CORPUS"]), delimiter="\t"):
-            if row["container"] != "packfile" or row["sd0"] == "1":
+            if row["container"] not in ("packfile", "tagged") or row["sd0"] == "1":
                 continue
             r = read_hkx(Path(row["abs_path"]))
             if not r.success:

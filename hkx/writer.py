@@ -537,7 +537,7 @@ class _HkxWriter:
         # hkBinaryPackfileReader takes the object from section [0x18] at
         # [0x1C] and its class name from section [0x20] at [0x24].
         out += struct.pack("<IIIII", 3, _DATA_SECTION, root, 0, self.names[rlc])
-        out += WRITE_VERSION.encode("ascii").ljust(16, b"\x00")
+        out += WRITE_VERSION.encode("ascii").ljust(15, b"\x00") + b"\xff"  # 0xFF last, like LU's files
         out += struct.pack("<IHH", 0xFFFFFFFF, 0xFFFF, 0xFFFF)  # flags, predicates: as LU's files
 
         def section(tag, start, a, b, c, d):

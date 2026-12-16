@@ -1,4 +1,4 @@
-# Import HKX — read a Havok binary packfile and create Blender objects
+# Import HKX — read a Havok packfile or tagged file and create Blender objects
 # representing the collision shapes.
 #
 # Shape mapping:

@@ -5,8 +5,8 @@
 # src/havok/reader/hkx_binary_reader.cpp. Every member is looked up by name in
 # the class layouts of the file's own Havok version (hk_classes.py), so the
 # same code reads all five versions; members a version lacks keep their
-# defaults. Other versions, other layout rules and tagged files are rejected
-# with an error.
+# defaults. Other versions and other layout rules are rejected with an error.
+# Tagged binary files are read by tagged.py.
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from .types import *
+from .tagged import read_tagged
 from .hk_classes import (
     Field, Registry, registry, SUPPORTED_VERSIONS,
     T_ZERO, T_ARRAY, T_SIMPLEARRAY, T_HOMOGENEOUSARRAY, T_STRUCT, T_REAL, T_HALF,
@@ -50,13 +51,12 @@ class _HkxReader:
     def parse(self) -> ParseResult:
         result = ParseResult()
         raw = self.raw
+        if len(raw) >= 4 and struct.unpack_from("<I", raw, 0)[0] == TAGGED_MAGIC_0:
+            return read_tagged(raw)
         if len(raw) < 64:
             result.error = "File too small"
             return result
         magic0, magic1 = struct.unpack_from("<II", raw, 0)
-        if magic0 == TAGGED_MAGIC_0:
-            result.error = "Tagged HKX files are not supported; only binary packfiles are"
-            return result
         if (magic0, magic1) != (BINARY_MAGIC_0, BINARY_MAGIC_1):
             result.error = f"Not a binary packfile (magic: 0x{magic0:08X} 0x{magic1:08X})"
             return result
@@ -523,7 +523,7 @@ class _HkxReader:
 
 
 def read_hkx(path_or_data) -> ParseResult:
-    """Read an HKX binary packfile from a file path or bytes."""
+    """Read an HKX binary packfile or tagged file from a file path or bytes."""
     if isinstance(path_or_data, (str, Path)):
         data = Path(path_or_data).read_bytes()
     else:
