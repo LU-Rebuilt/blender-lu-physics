@@ -30,6 +30,11 @@ MOTION_TYPE_ITEMS = [
     ("FIXED", "Fixed", "Static collision (most LU objects)"),
     ("DYNAMIC", "Dynamic", "Fully simulated"),
     ("KEYFRAMED", "Keyframed", "Animated but not affected by physics"),
+    ("SPHERE_INERTIA", "Sphere Inertia", "Simulated, equally hard to turn about every axis"),
+    ("BOX_INERTIA", "Box Inertia", "Simulated, with its own inertia for each axis"),
+    ("THIN_BOX_INERTIA", "Thin Box Inertia", "Simulated, for long thin objects"),
+    ("CHARACTER", "Character", "Moved by a character controller"),
+    ("INVALID", "Invalid", "No motion type (only in damaged files)"),
 ]
 
 
@@ -53,14 +58,14 @@ class HkxObjectProperties(bpy.types.PropertyGroup):
     friction: FloatProperty(
         name="Friction",
         default=0.5,
-        min=0.0, max=1.0,
-        description="Surface friction coefficient",
+        min=0.0, soft_max=2.0,
+        description="Surface friction coefficient; can be above 1",
     )
 
     restitution: FloatProperty(
         name="Restitution",
         default=0.4,
-        min=0.0, max=1.0,
+        min=0.0, soft_max=1.0,
         description="Bounciness (coefficient of restitution)",
     )
 
@@ -96,6 +101,11 @@ class HkxObjectProperties(bpy.types.PropertyGroup):
         description="Rigid body name in the HKX file",
     )
 
+    # Set by the importer, read by the exporter (hkx/stored.py)
+    order: IntProperty(default=1 << 30, options={"HIDDEN"})     # place among its siblings; new objects come last
+    source: StringProperty(default="", options={"HIDDEN"})       # the shape as it was in the file
+    body_source: StringProperty(default="", options={"HIDDEN"})  # the rigid body as it was in the file
+
 
 # ============================================================================
 # UI Panel
@@ -126,8 +136,10 @@ class HKX_PT_ShapePanel(bpy.types.Panel):
         box = layout.box()
         box.label(text="Shape", icon="MESH_CUBE")
 
-        if hkx.shape_type in ("BOX", "SPHERE", "CAPSULE", "CYLINDER", "CONVEX", "MESH"):
+        if hkx.shape_type in ("BOX", "CYLINDER", "CONVEX", "MESH"):
             box.prop(hkx, "radius")
+        elif hkx.shape_type in ("SPHERE", "CAPSULE"):
+            box.label(text="Radius: the size of the mesh")
 
         layout.separator()
         box = layout.box()

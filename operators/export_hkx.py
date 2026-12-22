@@ -16,21 +16,39 @@
 #   MESH     -> hkpSimpleMeshShape from mesh triangles
 #   LIST     -> hkpListShape wrapping children
 #   MOPP     -> hkpMoppBvTreeShape wrapping children
+#
+# Placement: a Havok transform is a rotation and a translation. A root's go to
+# the body matrix, a child's to an hkpConvexTranslateShape,
+# hkpConvexTransformShape or hkpTransformShape around it. Scale goes into the
+# shape's own numbers.
+#
+# An imported object keeps the shape it was made from. As long as neither the
+# object nor its mesh was edited, that shape is written back as it was.
 
 from __future__ import annotations
 
-import math
+from dataclasses import replace
+
 import bpy
+import bmesh
 from bpy.props import StringProperty, EnumProperty
 from bpy_extras.io_utils import ExportHelper
 from mathutils import Matrix, Vector
 
+from ..hkx.stored import unpack
 from ..hkx.types import (
     ShapeInfo, ShapeType, RigidBodyInfo, PhysicsSystemInfo, PhysicsDataInfo,
     ParseResult, Vec4, Quat, Transform, FourTransposedPoints, Triangle,
-    MaterialInfo, MotionInfo, MotionState, MotionType,
+    MotionType,
 )
 from ..hkx.writer import write_hkx, HkxWriteError
+from .import_hkx import MOTION_TYPE_IDS
+from .placement import is_rigid, mesh_digest, own_local, same, split, unflat
+
+_TRANSFORM_TYPES = (ShapeType.Transform, ShapeType.ConvexTransform, ShapeType.ConvexTranslate)
+# hkpConvexTranslateShape and hkpConvexTransformShape hold only these
+_CONVEX_TYPES = (ShapeType.Box, ShapeType.Sphere, ShapeType.Capsule, ShapeType.Cylinder,
+                 ShapeType.ConvexVertices, ShapeType.ConvexTransform, ShapeType.ConvexTranslate)
 
 
 def _matrix_to_hk_transform(m: Matrix) -> Transform:
@@ -43,274 +61,410 @@ def _matrix_to_hk_transform(m: Matrix) -> Transform:
     )
 
 
-def _object_bbox_half_extents(obj: bpy.types.Object) -> tuple[Vec4, Vec4]:
-    """Get half-extents and center from object's local bounding box."""
-    if obj.type == "MESH" and obj.data.vertices:
-        coords = [obj.data.vertices[i].co for i in range(len(obj.data.vertices))]
-    elif hasattr(obj, "bound_box"):
-        coords = [Vector(c) for c in obj.bound_box]
-    else:
-        return Vec4(0.5, 0.5, 0.5, 0), Vec4()
-
-    if not coords:
-        return Vec4(0.5, 0.5, 0.5, 0), Vec4()
-
-    min_x = min(c.x for c in coords)
-    min_y = min(c.y for c in coords)
-    min_z = min(c.z for c in coords)
-    max_x = max(c.x for c in coords)
-    max_y = max(c.y for c in coords)
-    max_z = max(c.z for c in coords)
-
-    hx = (max_x - min_x) / 2
-    hy = (max_y - min_y) / 2
-    hz = (max_z - min_z) / 2
-    cx = (min_x + max_x) / 2
-    cy = (min_y + max_y) / 2
-    cz = (min_z + max_z) / 2
-
-    return Vec4(hx, hy, hz, 0), Vec4(cx, cy, cz, 0)
+def _vec4(v, w: float = 0.0) -> Vec4:
+    return Vec4(v[0], v[1], v[2], w)
 
 
-def _build_convex_shape(obj: bpy.types.Object, radius: float) -> ShapeInfo:
-    """Build hkpConvexVerticesShape from mesh vertices."""
-    shape = ShapeInfo(type=ShapeType.ConvexVertices, class_name="hkpConvexVerticesShape")
-    shape.radius = radius
+def _bounds(points) -> tuple[Vector, Vector]:
+    """Half extents and center of some points."""
+    if not points:
+        return Vector((0.5, 0.5, 0.5)), Vector()
+    lo = Vector([min(p[i] for p in points) for i in range(3)])
+    hi = Vector([max(p[i] for p in points) for i in range(3)])
+    return (hi - lo) / 2, (hi + lo) / 2
 
-    if obj.type != "MESH" or not obj.data.vertices:
+
+def _object_bounds(obj: bpy.types.Object) -> tuple[Vector, Vector]:
+    """Half extents and center in the object's own space."""
+    return _bounds([v.co for v in obj.data.vertices] if obj.type == "MESH" else [])
+
+
+def _is_diagonal(m: Matrix) -> bool:
+    size = max(abs(m[i][i]) for i in range(3))
+    return all(abs(m[i][j]) <= 1e-5 * size for i in range(3) for j in range(3) if i != j)
+
+
+def _wrap(place: Matrix, shape: ShapeInfo) -> ShapeInfo:
+    """The shape moved by a rigid transform."""
+    if same(place, Matrix()):
         return shape
+    if shape.type not in _CONVEX_TYPES:
+        return ShapeInfo(type=ShapeType.Transform, class_name="hkpTransformShape",
+                         child_transform=_matrix_to_hk_transform(place), children=[shape])
+    if same(place, Matrix.Translation(place.to_translation())):
+        return ShapeInfo(type=ShapeType.ConvexTranslate, class_name="hkpConvexTranslateShape", radius=shape.radius,
+                         translation=_vec4(place.to_translation()), children=[shape])
+    return ShapeInfo(type=ShapeType.ConvexTransform, class_name="hkpConvexTransformShape", radius=shape.radius,
+                     child_transform=_matrix_to_hk_transform(place), children=[shape])
 
-    # Get vertices in local space
-    mesh = obj.data
-    verts = [(v.co.x, v.co.y, v.co.z) for v in mesh.vertices]
+
+def _build_convex_shape(points: list[Vector], radius: float) -> ShapeInfo:
+    """Build hkpConvexVerticesShape: the convex hull of some points."""
+    shape = ShapeInfo(type=ShapeType.ConvexVertices, class_name="hkpConvexVerticesShape", radius=radius)
+    bm = bmesh.new()
+    for p in points:
+        bm.verts.new(p)
+    if len(points) >= 4:
+        bmesh.ops.convex_hull(bm, input=bm.verts)
+        bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+        bm.normal_update()
+    if not bm.faces:
+        bm.free()
+        raise HkxWriteError("a convex hull needs at least four points that are not in one plane")
+    verts = [v.co.copy() for v in bm.verts]
+    half, center = _bounds(verts)
     shape.num_vertices = len(verts)
-
-    # Compute AABB
-    min_x = min(v[0] for v in verts)
-    min_y = min(v[1] for v in verts)
-    min_z = min(v[2] for v in verts)
-    max_x = max(v[0] for v in verts)
-    max_y = max(v[1] for v in verts)
-    max_z = max(v[2] for v in verts)
-
-    hx = (max_x - min_x) / 2
-    hy = (max_y - min_y) / 2
-    hz = (max_z - min_z) / 2
-    cx = (min_x + max_x) / 2
-    cy = (min_y + max_y) / 2
-    cz = (min_z + max_z) / 2
-    shape.aabb_half_extents = Vec4(hx, hy, hz, 0)
-    shape.aabb_center = Vec4(cx, cy, cz, 0)
+    shape.aabb_half_extents = _vec4(half)
+    shape.aabb_center = _vec4(center)
 
     # Pack vertices into FourTransposedPoints (groups of 4)
     for i in range(0, len(verts), 4):
         group = verts[i:i + 4]
         while len(group) < 4:
             group.append(group[-1])  # pad with last vertex
-        ftp = FourTransposedPoints(
-            xs=Vec4(group[0][0], group[1][0], group[2][0], group[3][0]),
-            ys=Vec4(group[0][1], group[1][1], group[2][1], group[3][1]),
-            zs=Vec4(group[0][2], group[1][2], group[2][2], group[3][2]),
-        )
-        shape.rotated_vertices.append(ftp)
+        shape.rotated_vertices.append(FourTransposedPoints(*(Vec4(*(v[k] for v in group)) for k in range(3))))
 
-    # Build plane equations from faces (face normal * vertex = distance)
-    mesh.calc_normals()
-    for poly in mesh.polygons:
-        n = poly.normal
-        v0 = mesh.vertices[poly.vertices[0]].co
-        d = n.dot(v0)
-        shape.plane_equations.append(Vec4(n.x, n.y, n.z, -d))
-
+    # One plane per flat side, pointing outwards: normal * point + w <= 0
+    planes: list[Vector] = []
+    for f in bm.faces:
+        n = f.normal
+        if n.length < 0.5 or any(n.dot(q) > 1 - 1e-6 for q in planes):
+            continue
+        planes.append(n.copy())
+        shape.plane_equations.append(_vec4(n, -max(n.dot(v) for v in verts)))
+    bm.free()
     return shape
 
 
-def _build_mesh_shape(obj: bpy.types.Object, radius: float) -> ShapeInfo:
-    """Build hkpSimpleMeshShape from mesh triangles."""
-    shape = ShapeInfo(type=ShapeType.SimpleContainer, class_name="hkpSimpleMeshShape")
-    shape.mesh_radius = radius
-
-    if obj.type != "MESH" or not obj.data.vertices:
-        return shape
-
-    # Triangulate via bmesh to ensure all faces are tris
-    import bmesh
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    bmesh.ops.triangulate(bm, faces=bm.faces)
-
-    verts = [(v.co.x, v.co.y, v.co.z) for v in bm.verts]
-    for v in verts:
-        shape.plane_equations.append(Vec4(v[0], v[1], v[2], 0))
-
-    for f in bm.faces:
-        indices = [v.index for v in f.verts]
-        if len(indices) == 3:
-            shape.triangles.append(Triangle(indices[0], indices[1], indices[2]))
-
-    bm.free()
-
+def _build_mesh_shape(obj: bpy.types.Object, scale: Matrix, shape: ShapeInfo) -> ShapeInfo:
+    """Fill a mesh shape with the object's vertices and triangles."""
+    shape.plane_equations, shape.triangles = [], []
+    if obj.type == "MESH":
+        # Triangulate via bmesh to ensure all faces are tris
+        bm = bmesh.new()
+        bm.from_mesh(obj.data)
+        bmesh.ops.triangulate(bm, faces=bm.faces)
+        shape.plane_equations = [_vec4(scale @ v.co) for v in bm.verts]
+        for f in bm.faces:
+            a, b, c = (v.index for v in f.verts)
+            # A mirrored mesh needs the other winding to keep its outside out
+            shape.triangles.append(Triangle(a, b, c) if scale.determinant() > 0 else Triangle(a, c, b))
+        bm.free()
     shape.num_vertices = len(shape.plane_equations)
     shape.num_triangles = len(shape.triangles)
-
     return shape
 
 
-def _build_shape_from_object(obj: bpy.types.Object) -> ShapeInfo | None:
-    """Build a ShapeInfo from a Blender object based on its hkx properties."""
-    st = obj.hkx.shape_type
-    if st == "NONE":
-        return None
+def _source(obj: bpy.types.Object) -> dict | None:
+    """The imported object's record, or None for one made by hand (or since
+    given another shape type)."""
+    src = unpack(obj.hkx.source)
+    return src if src and src.get("kind") == obj.hkx.shape_type else None
 
+
+def _child_shapes(obj: bpy.types.Object, scale: Matrix) -> tuple[list[ShapeInfo], list[int], bool]:
+    """Child shapes in order, their collision filters, and whether every one
+    of them is as it was imported. scale: what is left of the parent's scale."""
+    shapes, filters, unedited = [], [], True
+    for child in _tagged_children(obj):
+        src = _source(child)
+        local = own_local(child)
+        shape, child_unedited = _build_shape(child, local if same(scale, Matrix()) else scale @ local, src)
+        if shape is None:
+            continue
+        unedited = unedited and child_unedited and child.hkx.order == len(shapes)
+        shapes.append(shape)
+        filters.append(src["filter"] if src else 0)
+    return shapes, filters, unedited
+
+
+# Tagged objects by their parent's name, filled at the start of an export:
+# Object.children goes through every object in the file on each call.
+_children_of: dict[str, list[bpy.types.Object]] = {}
+
+
+def _find_children():
+    _children_of.clear()
+    for obj in bpy.data.objects:
+        if obj.parent and obj.hkx.shape_type != "NONE":
+            _children_of.setdefault(obj.parent.name_full, []).append(obj)
+    for children in _children_of.values():
+        # By name alone "child10" would go before "child2"
+        children.sort(key=lambda c: (c.hkx.order, c.name))
+
+
+def _tagged_children(obj: bpy.types.Object) -> list[bpy.types.Object]:
+    return _children_of.get(obj.name_full, [])
+
+
+def _build_shape(obj: bpy.types.Object, m: Matrix, src: dict | None) -> tuple[ShapeInfo | None, bool]:
+    """A ShapeInfo from a Blender object based on its hkx properties, and
+    whether it is exactly what was imported. m places the object in the frame
+    of the shape above it, src is the object's _source."""
+    if obj.hkx.shape_type in ("LIST", "MOPP"):
+        return _build_container(obj, m, src)
+    if src is None:
+        return _build_leaf(obj, m, None), False
+    shape = src["shape"]
+    moved = m @ unflat(src["place"]).inverted()
+    in_place = same(m, unflat(src["local"]))
+    if mesh_digest(obj) != src["mesh"] or not (in_place or is_rigid(moved)):
+        return _build_leaf(obj, m, shape), False
+
+    # Convex shapes beside the triangles of an extended mesh
+    shape.children, _, unedited = _child_shapes(obj, Matrix())
+    unedited = unedited and len(shape.children) == src["children"]
+    # A sphere's and a capsule's radius is their size, which comes from the mesh
+    if obj.hkx.radius != src["radius"] and shape.type not in (ShapeType.Sphere, ShapeType.Capsule):
+        unedited = False
+        if obj.hkx.shape_type == "MESH":
+            shape.mesh_radius = obj.hkx.radius
+        else:
+            shape.radius = obj.hkx.radius
+    if in_place:
+        return shape, unedited
+    return _wrap(moved, shape), False
+
+
+def _build_leaf(obj: bpy.types.Object, m: Matrix, old: ShapeInfo | None) -> ShapeInfo:
+    """A shape without children from what Blender shows. `old` is the imported
+    shape of an edited object."""
+    st = obj.hkx.shape_type
     radius = obj.hkx.radius
+    user_data = old.user_data if old else 0
+    rigid, scale = split(m)
+    half, center = _object_bounds(obj)
 
     if st == "BOX":
-        shape = ShapeInfo(type=ShapeType.Box, class_name="hkpBoxShape")
-        shape.radius = radius
-        half, center = _object_bbox_half_extents(obj)
-        # Apply object scale to half-extents
-        half = Vec4(
-            abs(half.x * obj.scale.x),
-            abs(half.y * obj.scale.y),
-            abs(half.z * obj.scale.z), 0)
-        shape.half_extents = half
-        return shape
+        if _is_diagonal(scale):
+            shape = ShapeInfo(type=ShapeType.Box, class_name="hkpBoxShape", radius=radius, user_data=user_data,
+                              half_extents=Vec4(*(abs(half[i] * scale[i][i]) for i in range(3)), 0))
+            return _wrap(rigid @ Matrix.Translation(scale @ center), shape)
+        # Skewed by a scaled parent: no longer a box
+        corners = [scale @ (center + Vector((x * half.x, y * half.y, z * half.z)))
+                   for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+        return _wrap(rigid, replace(_build_convex_shape(corners, radius), user_data=user_data))
 
-    elif st == "SPHERE":
-        shape = ShapeInfo(type=ShapeType.Sphere, class_name="hkpSphereShape")
-        half, _ = _object_bbox_half_extents(obj)
-        shape.radius = max(half.x, half.y, half.z) * max(obj.scale)
-        return shape
+    if st == "SPHERE":
+        size = max(half) * max(m.col[i].xyz.length for i in range(3))
+        return _wrap(Matrix.Translation(m @ center),
+                     ShapeInfo(type=ShapeType.Sphere, class_name="hkpSphereShape", radius=size, user_data=user_data))
 
-    elif st == "CAPSULE":
-        shape = ShapeInfo(type=ShapeType.Capsule, class_name="hkpCapsuleShape")
-        shape.radius = radius
-        half, center = _object_bbox_half_extents(obj)
-        # Capsule along local Z
-        shape.vertex_a = Vec4(0, 0, -half.z * obj.scale.z, 0)
-        shape.vertex_b = Vec4(0, 0, half.z * obj.scale.z, 0)
-        return shape
+    if st in ("CAPSULE", "CYLINDER"):
+        # Along local Z. The end points hold the place, so no transform is needed.
+        size = max(half.x * m.col[0].xyz.length, half.y * m.col[1].xyz.length)
+        ends = [m @ (center + Vector((0, 0, z))) for z in (-half.z, half.z)]
+        if st == "CAPSULE":
+            return ShapeInfo(type=ShapeType.Capsule, class_name="hkpCapsuleShape", radius=size, user_data=user_data,
+                             vertex_a=_vec4(ends[0], size), vertex_b=_vec4(ends[1], size))
+        axis = (ends[1] - ends[0]).normalized()
+        side = axis.orthogonal().normalized()
+        return ShapeInfo(type=ShapeType.Cylinder, class_name="hkpCylinderShape", radius=radius, user_data=user_data,
+                         cyl_radius=size, cyl_base_radius_factor=0.8, vertex_a=_vec4(ends[0], size + radius),
+                         vertex_b=_vec4(ends[1], size + radius),
+                         perpendicular1=_vec4(side), perpendicular2=_vec4(axis.cross(side)))
 
-    elif st == "CYLINDER":
-        shape = ShapeInfo(type=ShapeType.Cylinder, class_name="hkpCylinderShape")
-        shape.radius = radius
-        half, center = _object_bbox_half_extents(obj)
-        shape.cyl_radius = max(half.x * obj.scale.x, half.y * obj.scale.y)
-        shape.vertex_a = Vec4(0, 0, -half.z * obj.scale.z, 0)
-        shape.vertex_b = Vec4(0, 0, half.z * obj.scale.z, 0)
-        return shape
+    if st == "CONVEX":
+        points = [scale @ v.co for v in obj.data.vertices] if obj.type == "MESH" else []
+        return _wrap(rigid, replace(_build_convex_shape(points, radius), user_data=user_data))
 
-    elif st == "CONVEX":
-        return _build_convex_shape(obj, radius)
+    # MESH
+    shape = replace(old) if old else ShapeInfo(type=ShapeType.SimpleContainer, class_name="hkpSimpleMeshShape")
+    shape.mesh_radius = radius
+    shape.children, _, _ = _child_shapes(obj, scale)
+    if shape.children:  # only an extended mesh can hold other shapes
+        shape.type, shape.class_name = ShapeType.ExtendedMesh, "hkpStorageExtendedMeshShape"
+    return _wrap(rigid, _build_mesh_shape(obj, scale, shape))
 
-    elif st == "MESH":
-        return _build_mesh_shape(obj, radius)
 
-    elif st in ("LIST", "MOPP"):
-        # Container — children become child shapes
-        children = []
-        for child in obj.children:
-            child_shape = _build_shape_from_object(child)
-            if child_shape is not None:
-                # If child has a non-identity local transform, wrap in ConvexTranslate/Transform
-                loc = child.matrix_local.to_translation()
-                if loc.length > 0.001:
-                    wrapper = ShapeInfo(
-                        type=ShapeType.ConvexTranslate,
-                        class_name="hkpConvexTranslateShape",
-                        radius=child_shape.radius,
-                        translation=Vec4(loc.x, loc.y, loc.z, 0),
-                    )
-                    wrapper.children.append(child_shape)
-                    children.append(wrapper)
-                else:
-                    children.append(child_shape)
+def _build_container(obj: bpy.types.Object, m: Matrix, src: dict | None) -> tuple[ShapeInfo | None, bool]:
+    """A list, a MOPP tree or a transform: an empty with child shapes."""
+    in_place = src is not None and same(m, unflat(src["local"]))
+    old = src["shape"] if src else None
+    rigid, scale = (unflat(src["place"]), Matrix()) if in_place else split(m)
+    tagged = _tagged_children(obj)
 
-        if not children:
-            return None
-
-        if len(children) == 1 and st != "MOPP":
-            return children[0]
-
-        if st == "MOPP":
-            shape = ShapeInfo(type=ShapeType.Mopp, class_name="hkpMoppBvTreeShape")
-            if len(children) == 1:
+    if (old is None or old.type in _TRANSFORM_TYPES) and len(tagged) == 1 and obj.hkx.shape_type == "LIST":
+        # Nothing to list
+        if in_place or (old is not None and same(scale, Matrix())):
+            children, _, unedited = _child_shapes(obj, scale)
+            if not children:
+                return None, False
+            shape = old if in_place else _wrap(rigid, children[0])
+            if shape is not children[0]:
                 shape.children = children
-            else:
-                list_shape = ShapeInfo(type=ShapeType.List, class_name="hkpListShape")
-                list_shape.children = children
-                shape.children.append(list_shape)
-            return shape
+                shape.user_data = old.user_data
+            if not unedited and shape.type in _CONVEX_TYPES:
+                shape.radius = children[0].radius
+            return shape, in_place and unedited
+        return _build_shape(tagged[0], m @ own_local(tagged[0]), _source(tagged[0]))[0], False
 
-        shape = ShapeInfo(type=ShapeType.List, class_name="hkpListShape")
+    if old is not None and old.type in _TRANSFORM_TYPES:  # given more children since
+        old = None
+    children, filters, unedited = _child_shapes(obj, scale)
+    if not children:
+        return None, False
+    unedited = unedited and old is not None and len(children) == src["children"]
+
+    if obj.hkx.shape_type == "MOPP":
+        shape = old or ShapeInfo(type=ShapeType.Mopp, class_name="hkpMoppBvTreeShape")
+        if not unedited:
+            shape.mopp_code = None  # made for the imported child; without it the writer leaves the tree out
+        if len(children) > 1:
+            children = [ShapeInfo(type=ShapeType.List, class_name="hkpListShape", children=children,
+                                  child_collision_filter_infos=filters)]
         shape.children = children
-        return shape
+    else:
+        shape = old or ShapeInfo(type=ShapeType.List, class_name="hkpListShape")
+        shape.children = children
+        shape.child_collision_filter_infos = filters
+        if not unedited:
+            # Zero bounds: the client works them out from the children (0x012133c0)
+            shape.list_aabb_half_extents, shape.list_aabb_center = Vec4(), Vec4()
+            shape.num_disabled_children = 0
+    if in_place:
+        return shape, unedited
+    return _wrap(rigid, shape), False
 
-    return None
+
+def _shape_bounds(shape: ShapeInfo, m: Matrix) -> list[Vector]:
+    """Points whose bounding box is that of the shape placed by m."""
+    t = shape.type
+    if t in _TRANSFORM_TYPES:
+        if t == ShapeType.ConvexTranslate:
+            inner = Matrix.Translation(shape.translation.xyz())
+        else:
+            c = shape.child_transform
+            inner = Matrix([[*v, 0] for v in (c.col0.xyz(), c.col1.xyz(), c.col2.xyz())] + [[0, 0, 0, 1]]).transposed()
+            inner.translation = c.translation.xyz()
+        m = m @ inner
+    points = [p for child in shape.children for p in _shape_bounds(child, m)]
+    if t in _TRANSFORM_TYPES or t in (ShapeType.List, ShapeType.Mopp):
+        return points
+
+    grow = shape.radius
+    if t == ShapeType.Box:
+        h = shape.half_extents
+        points += [m @ Vector((x * h.x, y * h.y, z * h.z)) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    elif t == ShapeType.Sphere:
+        points.append(m.to_translation())
+    elif t in (ShapeType.Capsule, ShapeType.Cylinder):
+        points += [m @ Vector(v.xyz()) for v in (shape.vertex_a, shape.vertex_b)]
+        grow += shape.cyl_radius
+    elif t == ShapeType.ConvexVertices:
+        points += [m @ Vector(v) for f in shape.rotated_vertices
+                   for v in zip(f.xs.as_tuple(), f.ys.as_tuple(), f.zs.as_tuple())]
+    else:
+        points += [m @ Vector(v.xyz()) for v in shape.plane_equations]
+        grow = shape.mesh_radius
+    half, center = _bounds(points)
+    half += Vector((grow, grow, grow))
+    return [center - half, center + half]
 
 
-def _build_rigid_body(obj: bpy.types.Object) -> RigidBodyInfo | None:
-    """Build a RigidBodyInfo from an object marked as rigid body root."""
-    shape = _build_shape_from_object(obj)
+def _set_defaults(rb: RigidBodyInfo, mass: float):
+    """What the client gives a body it makes itself (constructor 0x00a89d30)."""
+    motion = rb.motion
+    half, _ = _bounds(_shape_bounds(rb.shape, Matrix()))
+    if motion.type in (MotionType.Fixed, MotionType.Keyframed):
+        motion.inertia_and_mass_inv = Vec4()
+    else:
+        mass = mass or 1.0
+        inertia = [max(mass / 3 * (half[(i + 1) % 3] ** 2 + half[(i + 2) % 3] ** 2), 1e-6) for i in range(3)]
+        motion.inertia_and_mass_inv = Vec4(*(1 / i for i in inertia), 1 / mass)
+        if motion.type == MotionType.Dynamic:  # only a request: files hold the kind of inertia (0x00a89ae0)
+            motion.type = (MotionType.SphereInertia if min(inertia) > 0.8 * max(inertia) else MotionType.BoxInertia)
+    rb.mass = 1 / motion.inertia_and_mass_inv.w if motion.inertia_and_mass_inv.w else 0.0
+    rb.quality_type = {MotionType.Fixed: 0, MotionType.Keyframed: 1}.get(motion.type, 2)
+    if motion.type == MotionType.Fixed:
+        rb.allowed_penetration_depth = 3.40282e+38
+    else:
+        rb.allowed_penetration_depth = min(0.2 * 2 * min(half), 0.1)
+
+
+def _build_rigid_body(obj: bpy.types.Object) -> tuple[RigidBodyInfo | None, dict | None]:
+    """Build a RigidBodyInfo from an object marked as rigid body root. Also
+    returns the physics system it was imported from, if any."""
+    hkx = obj.hkx
+    src = _source(obj)
+    body_src = unpack(hkx.body_source) if src else None
+    world = obj.matrix_world
+    place = unflat(src["place"]) if src else Matrix()
+    in_place = body_src is not None and same(world, unflat(body_src["world"]))
+    moved = world @ place.inverted()
+    if in_place or (src and is_rigid(moved)):
+        shape, unedited = _build_shape(obj, unflat(src["local"]), src)
+    else:
+        # The body takes the rotation and position, the shape the scale
+        moved = split(world)[0] @ split(place)[0].inverted()
+        rest = moved.inverted() @ world
+        if not src:
+            rest.translation = (0, 0, 0)  # all of it is in the body; drop the rounding
+        shape, unedited = _build_shape(obj, rest, src)
     if shape is None:
-        return None
+        return None, None
 
-    rb = RigidBodyInfo()
-    rb.name = obj.hkx.rb_name or obj.name
+    if body_src:
+        rb = body_src["body"]
+    else:
+        rb = RigidBodyInfo()
+        # As every LU body has them
+        rb.motion.deactivation_integrate_counter = 15
+        rb.motion.deactivation_num_inactive_frames = (0xC000, 0xC000)
+        rb.motion.motion_state.deactivation_class = 1
     rb.shape = shape
-    rb.shape_key = 0xFFFFFFFF
-    rb.collision_filter_info = obj.hkx.collision_filter
-    rb.uid = 0xFFFFFFFF
-    rb.contact_point_callback_delay = 0xFFFF
+    rb.name = hkx.rb_name if body_src else hkx.rb_name or obj.name
+    rb.collision_filter_info = hkx.collision_filter & 0xFFFFFFFF
+    rb.material.friction = rb.friction = hkx.friction
+    rb.material.restitution = rb.restitution = hkx.restitution
 
-    # Material
-    rb.material.friction = obj.hkx.friction
-    rb.material.restitution = obj.hkx.restitution
-    rb.friction = obj.hkx.friction
-    rb.restitution = obj.hkx.restitution
+    motion = rb.motion
+    ms = motion.motion_state
+    old_type = motion.type
+    motion.type = next(t for t, name in MOTION_TYPE_IDS.items() if name == hkx.motion_type)
+    if not body_src or motion.type != old_type:
+        _set_defaults(rb, hkx.mass)
+    elif hkx.mass != body_src["mass"]:
+        inv, old = motion.inertia_and_mass_inv, body_src["mass"]
+        if hkx.mass and old:
+            motion.inertia_and_mass_inv = Vec4(*(v * old / hkx.mass for v in inv.xyz()), 1 / hkx.mass)
+            rb.mass = hkx.mass
+        else:
+            _set_defaults(rb, hkx.mass)
+    if not unedited:
+        com = Vector(ms.center_of_mass_local.xyz())
+        half, center = _bounds(_shape_bounds(shape, Matrix()))
+        ms.object_radius = max((center + half - com).length, (center - half - com).length)
 
-    # Motion type
-    mt = obj.hkx.motion_type
-    if mt == "FIXED":
-        rb.motion.type = MotionType.Fixed
-    elif mt == "KEYFRAMED":
-        rb.motion.type = MotionType.Keyframed
-    elif mt == "DYNAMIC":
-        rb.motion.type = MotionType.Dynamic
-    rb.mass = obj.hkx.mass
-
-    if rb.mass > 0:
-        rb.motion.inertia_and_mass_inv = Vec4(0, 0, 0, 1.0 / rb.mass)
-
-    # Transform from world matrix
-    rb.motion.motion_state.transform = _matrix_to_hk_transform(obj.matrix_world)
-    rb.position = Vec4(obj.matrix_world[0][3], obj.matrix_world[1][3], obj.matrix_world[2][3], 0)
-
-    # Swept transform — set rotation from world matrix
-    rot = obj.matrix_world.to_quaternion()
-    rb.motion.motion_state.rotation_0 = Quat(rot.x, rot.y, rot.z, rot.w)
-    rb.motion.motion_state.rotation_1 = Quat(rot.x, rot.y, rot.z, rot.w)
-    rb.rotation = Quat(rot.x, rot.y, rot.z, rot.w)
-
-    # Center of mass at position
-    rb.motion.motion_state.center_of_mass_0 = rb.position
-    rb.motion.motion_state.center_of_mass_1 = rb.position
-    rb.motion.motion_state.center_of_mass_local = Vec4()
-
-    # Velocity limits (m/s, rad/s) and gravity factor as every LU body has
-    # them: 200 is saved as hkUFloat8 code 127 (202.8).
-    rb.motion.motion_state.max_linear_velocity = 200.0
-    rb.motion.motion_state.max_angular_velocity = 200.0
-    rb.motion.gravity_factor = 1.0
-
-    rb.damage_multiplier = 1.0
-
-    return rb
+    if not in_place:
+        rot = moved.to_quaternion()
+        rot = Quat(rot.x, rot.y, rot.z, rot.w)
+        t = _matrix_to_hk_transform(moved)
+        t.translation.w = ms.transform.translation.w
+        com = moved @ Vector(ms.center_of_mass_local.xyz())
+        ms.transform = t
+        ms.center_of_mass_0 = _vec4(com, ms.center_of_mass_0.w)
+        ms.center_of_mass_1 = _vec4(com, ms.center_of_mass_1.w)
+        ms.rotation_0, ms.rotation_1, rb.rotation, rb.position = rot, rot, rot, t.translation
+    return rb, body_src["system"] if body_src else None
 
 
-def _has_mopp(rigid_bodies) -> bool:
+def _share_equal_shapes(rigid_bodies):
+    """Equal shapes get the same data_offset, which makes the writer store
+    them once, as LU's files do."""
+    ids = {}
+
     def walk(shape):
-        return shape.type == ShapeType.Mopp or any(walk(c) for c in shape.children)
+        key = (repr(replace(shape, children=[], data_offset=0)), tuple(walk(c) for c in shape.children))
+        shape.data_offset = ids.setdefault(key, len(ids) + 1)
+        return shape.data_offset
+    for rb in rigid_bodies:
+        walk(rb.shape)
+
+
+def _has_bare_mopp(rigid_bodies) -> bool:
+    def walk(shape):
+        return (shape.type == ShapeType.Mopp and not shape.mopp_code) or any(walk(c) for c in shape.children)
     return any(walk(rb.shape) for rb in rigid_bodies)
 
 
@@ -342,27 +496,40 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
         else:
             candidates = context.scene.objects
 
+        context.view_layer.update()  # matrix_world may be out of date
         roots = [obj for obj in candidates
                  if obj.hkx.shape_type != "NONE" and obj.hkx.is_rigid_body_root]
+        roots.sort(key=lambda obj: obj.hkx.order)  # imported bodies keep their order
 
         if not roots:
             self.report({"WARNING"}, "No objects marked as HKX rigid body roots")
             return {"CANCELLED"}
 
-        # Build rigid bodies
+        _find_children()
+
+        # Build rigid bodies, in the physics systems they came from
         rigid_bodies = []
-        for obj in roots:
-            rb = _build_rigid_body(obj)
-            if rb:
-                rigid_bodies.append(rb)
+        systems = {}
+        try:
+            for obj in roots:
+                rb, system = _build_rigid_body(obj)
+                if rb:
+                    rigid_bodies.append(rb)
+                    systems.setdefault(system["index"] if system else 0, (system, []))[1].append(rb)
+        except HkxWriteError as e:
+            self.report({"ERROR"}, f"{obj.name}: {e}")
+            return {"CANCELLED"}
 
         if not rigid_bodies:
             self.report({"ERROR"}, "No valid shapes to export")
             return {"CANCELLED"}
+        _share_equal_shapes(rigid_bodies)
 
         # Build ParseResult
-        sys = PhysicsSystemInfo(active=True, rigid_bodies=rigid_bodies)
-        pd = PhysicsDataInfo(systems=[sys])
+        pd = PhysicsDataInfo(systems=[
+            PhysicsSystemInfo(name=system["name"] if system else "", user_data=system["user_data"] if system else 0,
+                              active=system["active"] if system else True, rigid_bodies=bodies)
+            for _, (system, bodies) in sorted(systems.items(), key=lambda x: x[0])])
         result = ParseResult(
             success=True,
             havok_version="Havok-7.1.0-r1",
@@ -377,9 +544,9 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
             self.report({"ERROR"}, f"Failed to write HKX file: {e}")
             return {"CANCELLED"}
         msg = f"Exported {len(rigid_bodies)} rigid bodies to HKX (Havok 7.1)"
-        if _has_mopp(rigid_bodies):
+        if _has_bare_mopp(rigid_bodies):
             # MOPP code cannot be built here; the writer puts the child in the tree's place
-            msg += "; MOPP containers were written as their child shapes"
+            msg += "; new or edited MOPP trees were written as their child shapes"
         self.report({"INFO"}, msg)
         return {"FINISHED"}
 

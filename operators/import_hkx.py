@@ -3,9 +3,9 @@
 #
 # Shape mapping:
 #   BoxShape         -> Cube mesh scaled to halfExtents
-#   SphereShape      -> UV Sphere scaled to radius
-#   CapsuleShape     -> Cylinder + properties
-#   CylinderShape    -> Cylinder + properties
+#   SphereShape      -> UV Sphere of the shape's radius
+#   CapsuleShape     -> Cylinder turned and moved to its end points
+#   CylinderShape    -> Cylinder turned and moved to its end points
 #   ConvexVertices   -> Mesh from decoded FourTransposedPoints
 #   SimpleMeshShape  -> Mesh from vertices + triangles
 #   ListShape        -> Empty parent with child shapes
@@ -13,18 +13,22 @@
 #   TransformShape   -> Empty with transform, child underneath
 #   ConvexTranslate  -> Empty with translation offset
 #   ConvexTransform  -> Empty with full transform
+#
+# Each object also keeps the shape it was made from (hkx/stored.py), so the
+# exporter can write back what Blender cannot show.
 
 from __future__ import annotations
 
-import math
 import bpy
 import bmesh
 from bpy.props import StringProperty
 from bpy_extras.io_utils import ImportHelper
-from mathutils import Matrix, Vector, Quaternion as BlQuat
+from mathutils import Matrix, Vector
 
 from ..hkx import read_hkx
-from ..hkx.types import ShapeInfo, ShapeType, RigidBodyInfo, Vec4, Transform, Quat
+from ..hkx.stored import pack
+from ..hkx.types import ShapeInfo, ShapeType, RigidBodyInfo, PhysicsSystemInfo, MotionType, Transform
+from .placement import flat, own_local, mesh_digest
 
 
 def _hk_transform_to_matrix(t: Transform) -> Matrix:
@@ -55,10 +59,10 @@ def _decode_convex_vertices(shape: ShapeInfo) -> tuple[list[tuple], list[tuple]]
     bm = bmesh.new()
     for v in verts:
         bm.verts.new(v)
-    bm.verts.ensure_lookup_table()
+    bm.verts.index_update()
 
     try:
-        result = bmesh.ops.convex_hull(bm, input=bm.verts)
+        bmesh.ops.convex_hull(bm, input=bm.verts)
     except Exception:
         bm.free()
         return verts, []
@@ -68,172 +72,146 @@ def _decode_convex_vertices(shape: ShapeInfo) -> tuple[list[tuple], list[tuple]]
     return verts, faces
 
 
+def _axis_matrix(shape: ShapeInfo) -> tuple[Matrix, float]:
+    """Where a capsule or cylinder stands: local Z runs from vertexA to
+    vertexB, the origin is halfway. Also returns the distance between them."""
+    a, b = Vector(shape.vertex_a.xyz()), Vector(shape.vertex_b.xyz())
+    axis = b - a
+    rot = Vector((0, 0, 1)).rotation_difference(axis).to_matrix().to_4x4() if axis.length > 1e-6 else Matrix()
+    return Matrix.Translation((a + b) / 2) @ rot, axis.length
+
+
+def _bmesh_data(name: str, build) -> bpy.types.Mesh:
+    mesh = bpy.data.meshes.new(name)
+    bm = bmesh.new()
+    build(bm)
+    bm.to_mesh(mesh)
+    bm.free()
+    return mesh
+
+
+def _cylinder_data(name: str, radius: float, depth: float) -> bpy.types.Mesh:
+    return _bmesh_data(name, lambda bm: bmesh.ops.create_cone(
+        bm, cap_ends=True, segments=32, radius1=radius, radius2=radius, depth=depth))
+
+
 def _create_shape_object(shape: ShapeInfo, collection: bpy.types.Collection,
                          parent: bpy.types.Object | None = None,
-                         name_prefix: str = "") -> bpy.types.Object | None:
+                         name_prefix: str = "", order: int = 0,
+                         child_filter: int = 0) -> bpy.types.Object:
     """Recursively create Blender objects for a shape hierarchy."""
-    obj = None
+    if shape.type == ShapeType.Triangle:  # read as a one-triangle mesh, and written as one
+        shape.type, shape.class_name = ShapeType.SimpleContainer, "hkpSimpleMeshShape"
     name = name_prefix or shape.class_name or f"Shape_{shape.type.name}"
+    place = Matrix()  # where the object stands in the frame of the shape above
+    data = None
+    display = "PLAIN_AXES"
+    radius = shape.radius
 
     if shape.type == ShapeType.Box:
-        hx = max(shape.half_extents.x, 0.001)
-        hy = max(shape.half_extents.y, 0.001)
-        hz = max(shape.half_extents.z, 0.001)
-        bpy.ops.mesh.primitive_cube_add(size=1)
-        obj = bpy.context.active_object
-        obj.scale = (hx * 2, hy * 2, hz * 2)
-        obj.name = name
-        obj.hkx.shape_type = "BOX"
-        obj.hkx.radius = shape.radius
+        h = shape.half_extents
+        data = _bmesh_data(name, lambda bm: bmesh.ops.create_cube(bm, size=1))
+        place = Matrix.Diagonal((max(h.x, 0.001) * 2, max(h.y, 0.001) * 2, max(h.z, 0.001) * 2, 1))
+        kind = "BOX"
 
     elif shape.type == ShapeType.Sphere:
-        bpy.ops.mesh.primitive_uv_sphere_add(radius=max(shape.radius, 0.01))
-        obj = bpy.context.active_object
-        obj.name = name
-        obj.hkx.shape_type = "SPHERE"
-        obj.hkx.radius = shape.radius
+        data = _bmesh_data(name, lambda bm: bmesh.ops.create_uvsphere(
+            bm, u_segments=32, v_segments=16, radius=max(shape.radius, 0.01)))
+        kind = "SPHERE"
 
-    elif shape.type == ShapeType.Capsule:
-        length = math.sqrt(
-            (shape.vertex_b.x - shape.vertex_a.x) ** 2 +
-            (shape.vertex_b.y - shape.vertex_a.y) ** 2 +
-            (shape.vertex_b.z - shape.vertex_a.z) ** 2)
-        mid_x = (shape.vertex_a.x + shape.vertex_b.x) / 2
-        mid_y = (shape.vertex_a.y + shape.vertex_b.y) / 2
-        mid_z = (shape.vertex_a.z + shape.vertex_b.z) / 2
-        bpy.ops.mesh.primitive_cylinder_add(
-            radius=max(shape.radius, 0.01),
-            depth=max(length, 0.01))
-        obj = bpy.context.active_object
-        obj.location = (mid_x, mid_y, mid_z)
-        obj.name = name
-        obj.hkx.shape_type = "CAPSULE"
-        obj.hkx.radius = shape.radius
-
-    elif shape.type == ShapeType.Cylinder:
-        length = math.sqrt(
-            (shape.vertex_b.x - shape.vertex_a.x) ** 2 +
-            (shape.vertex_b.y - shape.vertex_a.y) ** 2 +
-            (shape.vertex_b.z - shape.vertex_a.z) ** 2)
-        mid_x = (shape.vertex_a.x + shape.vertex_b.x) / 2
-        mid_y = (shape.vertex_a.y + shape.vertex_b.y) / 2
-        mid_z = (shape.vertex_a.z + shape.vertex_b.z) / 2
-        bpy.ops.mesh.primitive_cylinder_add(
-            radius=max(shape.cyl_radius, 0.01),
-            depth=max(length, 0.01))
-        obj = bpy.context.active_object
-        obj.location = (mid_x, mid_y, mid_z)
-        obj.name = name
-        obj.hkx.shape_type = "CYLINDER"
-        obj.hkx.radius = shape.radius
+    elif shape.type in (ShapeType.Capsule, ShapeType.Cylinder):
+        kind = "CAPSULE" if shape.type == ShapeType.Capsule else "CYLINDER"
+        place, length = _axis_matrix(shape)
+        drawn = shape.radius if kind == "CAPSULE" else shape.cyl_radius
+        data = _cylinder_data(name, max(drawn, 0.01), max(length, 0.01))
 
     elif shape.type == ShapeType.ConvexVertices:
         verts, faces = _decode_convex_vertices(shape)
-        if verts:
-            mesh = bpy.data.meshes.new(name)
-            mesh.from_pydata(verts, [], faces)
-            mesh.update()
-            obj = bpy.data.objects.new(name, mesh)
-            collection.objects.link(obj)
-            obj.hkx.shape_type = "CONVEX"
-            obj.hkx.radius = shape.radius
+        data = bpy.data.meshes.new(name)
+        data.from_pydata(verts, [], faces)
+        data.update()
+        kind = "CONVEX"
 
-    elif shape.type in (ShapeType.SimpleContainer, ShapeType.ExtendedMesh, ShapeType.Triangle):
-        verts = [(v.x, v.y, v.z) for v in shape.plane_equations]
-        faces = [(t.a, t.b, t.c) for t in shape.triangles]
-        if verts:
-            mesh = bpy.data.meshes.new(name)
-            mesh.from_pydata(verts, [], faces)
-            mesh.update()
-            obj = bpy.data.objects.new(name, mesh)
-            collection.objects.link(obj)
-            obj.hkx.shape_type = "MESH"
-            obj.hkx.radius = shape.mesh_radius
+    elif shape.type in (ShapeType.SimpleContainer, ShapeType.ExtendedMesh):
+        if shape.plane_equations:
+            data = bpy.data.meshes.new(name)
+            data.from_pydata([v.xyz() for v in shape.plane_equations], [],
+                             [(t.a, t.b, t.c) for t in shape.triangles])
+            data.update()
+        kind = "MESH"
+        radius = shape.mesh_radius
 
     elif shape.type in (ShapeType.List, ShapeType.Mopp):
-        obj = bpy.data.objects.new(name, None)
-        obj.empty_display_type = "PLAIN_AXES"
-        collection.objects.link(obj)
-        obj.hkx.shape_type = "LIST" if shape.type == ShapeType.List else "MOPP"
+        kind = "LIST" if shape.type == ShapeType.List else "MOPP"
 
-    elif shape.type == ShapeType.Transform:
-        obj = bpy.data.objects.new(name, None)
-        obj.empty_display_type = "ARROWS"
-        collection.objects.link(obj)
-        obj.matrix_local = _hk_transform_to_matrix(shape.child_transform)
-        obj.hkx.shape_type = "LIST"
-
-    elif shape.type == ShapeType.ConvexTransform:
-        obj = bpy.data.objects.new(name, None)
-        obj.empty_display_type = "ARROWS"
-        collection.objects.link(obj)
-        obj.matrix_local = _hk_transform_to_matrix(shape.child_transform)
-        obj.hkx.shape_type = "LIST"
-        obj.hkx.radius = shape.radius
+    elif shape.type in (ShapeType.Transform, ShapeType.ConvexTransform):
+        display = "ARROWS"
+        place = _hk_transform_to_matrix(shape.child_transform)
+        kind = "LIST"
 
     elif shape.type == ShapeType.ConvexTranslate:
-        obj = bpy.data.objects.new(name, None)
-        obj.empty_display_type = "ARROWS"
-        collection.objects.link(obj)
-        obj.location = (shape.translation.x, shape.translation.y, shape.translation.z)
-        obj.hkx.shape_type = "LIST"
-        obj.hkx.radius = shape.radius
+        display = "ARROWS"
+        place = Matrix.Translation(shape.translation.xyz())
+        kind = "LIST"
 
-    if obj is None:
-        return None
+    else:  # no shape, or one the add-on does not know: keeps its body in the scene
+        kind = "NONE"
 
-    # Move to collection if not already linked (cube/sphere/etc are auto-linked)
-    if obj.name not in collection.objects:
-        # Remove from default collection
-        for c in bpy.data.collections:
-            if obj.name in c.objects:
-                c.objects.unlink(obj)
-        collection.objects.link(obj)
-
+    obj = bpy.data.objects.new(name, data)
+    if data is None:
+        obj.empty_display_type = display
+    collection.objects.link(obj)
     if parent is not None:
         obj.parent = parent
+    obj.matrix_basis = place
+
+    hkx = obj.hkx
+    hkx.shape_type = kind
+    hkx.radius = radius
+    hkx.order = order
+    hkx.source = pack({
+        "shape": shape, "kind": kind, "radius": hkx.radius, "children": len(shape.children),
+        "filter": child_filter, "place": flat(place), "local": flat(own_local(obj)),
+        "mesh": mesh_digest(obj)})
 
     # Recurse into children
+    filters = shape.child_collision_filter_infos
     for i, child_shape in enumerate(shape.children):
-        child_name = f"{name}_child{i}"
-        _create_shape_object(child_shape, collection, parent=obj, name_prefix=child_name)
-
+        _create_shape_object(child_shape, collection, parent=obj, name_prefix=f"{name}_child{i}", order=i,
+                             child_filter=filters[i] if i < len(filters) else 0)
     return obj
 
 
-def _import_rigid_body(rb: RigidBodyInfo, collection: bpy.types.Collection) -> bpy.types.Object | None:
+def _import_rigid_body(rb: RigidBodyInfo, collection: bpy.types.Collection, order: int,
+                       system: PhysicsSystemInfo, system_index: int) -> bpy.types.Object:
     """Create Blender objects for a rigid body and its shape hierarchy."""
-    rb_name = rb.name or "RigidBody"
-
-    root = _create_shape_object(rb.shape, collection, name_prefix=rb_name)
-    if root is None:
-        return None
+    root = _create_shape_object(rb.shape, collection, name_prefix=rb.name or "RigidBody", order=order)
 
     # Tag root as rigid body and set properties
-    root.hkx.is_rigid_body_root = True
-    root.hkx.rb_name = rb.name
-    root.hkx.friction = rb.material.friction
-    root.hkx.restitution = rb.material.restitution
-    root.hkx.collision_filter = rb.collision_filter_info
-
-    if rb.motion.type == MotionType.Fixed:
-        root.hkx.motion_type = "FIXED"
-    elif rb.motion.type == MotionType.Keyframed:
-        root.hkx.motion_type = "KEYFRAMED"
-    else:
-        root.hkx.motion_type = "DYNAMIC"
-
-    root.hkx.mass = rb.mass
+    hkx = root.hkx
+    hkx.is_rigid_body_root = True
+    hkx.rb_name = rb.name
+    hkx.friction = rb.material.friction
+    hkx.restitution = rb.material.restitution
+    f = rb.collision_filter_info
+    hkx.collision_filter = f - (1 << 32) if f > 0x7FFFFFFF else f  # the property is a signed int
+    hkx.motion_type = MOTION_TYPE_IDS[rb.motion.type]
+    hkx.mass = rb.mass
 
     # Apply rigid body transform
-    t = rb.motion.motion_state.transform
-    root.matrix_world = root.matrix_world @ _hk_transform_to_matrix(t)
-
+    root.matrix_basis = _hk_transform_to_matrix(rb.motion.motion_state.transform) @ root.matrix_basis
+    hkx.body_source = pack({
+        "body": rb, "mass": hkx.mass, "world": flat(own_local(root)),
+        "system": {"index": system_index, "name": system.name, "user_data": system.user_data,
+                   "active": system.active}})
     return root
 
 
-# Need this import here to avoid circular at module level
-from ..hkx.types import MotionType
+MOTION_TYPE_IDS = {
+    MotionType.Invalid: "INVALID", MotionType.Dynamic: "DYNAMIC", MotionType.SphereInertia: "SPHERE_INERTIA",
+    MotionType.BoxInertia: "BOX_INERTIA", MotionType.Keyframed: "KEYFRAMED", MotionType.Fixed: "FIXED",
+    MotionType.ThinBoxInertia: "THIN_BOX_INERTIA", MotionType.Character: "CHARACTER",
+}
 
 
 class HKX_OT_Import(bpy.types.Operator, ImportHelper):
@@ -257,18 +235,19 @@ class HKX_OT_Import(bpy.types.Operator, ImportHelper):
         coll = bpy.data.collections.new(f"HKX_{base_name}")
         context.scene.collection.children.link(coll)
 
+        systems = [sys for pd in result.physics_data for sys in pd.systems]
+        if result.rigid_bodies:
+            systems.append(PhysicsSystemInfo(rigid_bodies=result.rigid_bodies))
         count = 0
-        for pd in result.physics_data:
-            for sys in pd.systems:
-                for rb in sys.rigid_bodies:
-                    obj = _import_rigid_body(rb, coll)
-                    if obj:
-                        count += 1
-
-        for rb in result.rigid_bodies:
-            obj = _import_rigid_body(rb, coll)
-            if obj:
+        unknown = set()
+        for i, sys in enumerate(systems):
+            for rb in sys.rigid_bodies:
+                obj = _import_rigid_body(rb, coll, count, sys, i)
                 count += 1
+                unknown.update(o.name for o in (obj, *obj.children_recursive) if o.hkx.shape_type == "NONE")
+        if unknown:
+            self.report({"WARNING"}, f"{len(unknown)} shapes are missing or of a kind that cannot be edited; "
+                                     f"their bodies will not be exported: {', '.join(sorted(unknown)[:5])}")
 
         self.report({"INFO"}, f"Imported {count} rigid bodies from {base_name}")
         return {"FINISHED"}

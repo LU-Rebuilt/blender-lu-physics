@@ -29,7 +29,7 @@ from .hk_layouts import LAYOUTS
 from .types import (
     ParseResult, ShapeInfo, ShapeType, SHAPE_CLASS_MAP, RigidBodyInfo, MotionType,
     PhysicsSystemInfo, PhysicsDataInfo, Vec4, Quat, Transform, FourTransposedPoints,
-    Triangle, MoppCode,
+    Triangle, MoppCode, motion_type,
 )
 
 _MAX_COUNT = 1 << 24
@@ -532,10 +532,9 @@ class _Converter:
         rb.uid = self.int(o, "uid") & 0xFFFFFFFF
 
         m = rb.motion
-        try:
-            m.type = MotionType(self.int(o, "motion.type"))
-        except ValueError:
-            m.type = MotionType.Invalid
+        cls = self.reg.find(o.type_name) if self.reg else None
+        member = self.reg.member(cls, "motion.type") if cls else None
+        m.type = motion_type(self.int(o, "motion.type"), member.enum if member else None)
         m.deactivation_integrate_counter = self.int(o, "motion.deactivationIntegrateCounter")
         frames = self.ints(o, "motion.deactivationNumInactiveFrames") + [0, 0]
         m.deactivation_num_inactive_frames = (frames[0] & 0xFFFF, frames[1] & 0xFFFF)

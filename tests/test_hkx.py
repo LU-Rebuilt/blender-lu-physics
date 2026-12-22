@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from hkx import read_hkx  # noqa: E402
 from hkx.types import *  # noqa: E402,F403
+from hkx.stored import pack, unpack  # noqa: E402
 from hkx.writer import build_hkx, HkxWriteError  # noqa: E402
 from hkx.hk_classes import (  # noqa: E402
     registry, float_to_ufloat8, ufloat8_to_float, half_to_float, float_to_half)
@@ -62,6 +63,34 @@ class Layouts(unittest.TestCase):
         self.assertEqual(float_to_ufloat8(1e9), 255)
         for i in range(1, 256):
             self.assertEqual(float_to_ufloat8(ufloat8_to_float(i)), i)
+
+
+    def test_motion_type_by_version(self):
+        def read(version, value):
+            reg = registry(f"Havok-{version}-r1")
+            return motion_type(value, reg.member(reg.find("hkpRigidBody"), "motion.type").enum)
+        for v in ("4.5.0", "5.1.0", "6.5.0"):  # the client's own conversion is at 0x00ab4c00
+            self.assertEqual([read(v, i).name for i in range(1, 9)],
+                             ["Dynamic", "SphereInertia", "SphereInertia", "BoxInertia", "BoxInertia",
+                              "Keyframed", "Fixed", "ThinBoxInertia"], v)
+        for v in ("7.0.0", "7.1.0"):
+            self.assertEqual([read(v, i) for i in range(8)], list(MotionType), v)
+
+
+class Stored(unittest.TestCase):
+    def test_round_trip(self):
+        rb = _body(ShapeInfo(type=ShapeType.Sphere), name="b\xe9")
+        shape = ShapeInfo(type=ShapeType.Mopp, mopp_code=MoppCode(Vec4(0.1, 2, 3, 4), b"\x00\xff", 1),
+                          triangles=[Triangle(1, 2, 3)])
+        back = unpack(pack({"body": rb, "shape": shape, "n": [1.5, 2]}))
+        rb.shape = ShapeInfo()  # kept by the object tree, not by the record
+        rb.motion.deactivation_num_inactive_frames = list(rb.motion.deactivation_num_inactive_frames)
+        rb.motion.deactivation_ref_position = list(rb.motion.deactivation_ref_position)
+        self.assertEqual(back, {"body": rb, "shape": shape, "n": [1.5, 2]})
+
+    def test_unreadable(self):
+        self.assertIsNone(unpack(""))
+        self.assertIsNone(unpack("not a record"))
 
 
 class Writer(unittest.TestCase):

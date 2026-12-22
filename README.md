@@ -52,6 +52,14 @@ This creates Blender objects representing the collision shapes:
 | ConvexTranslateShape | Empty with translation offset |
 
 All imported objects are tagged with HKX properties so they can be re-exported.
+Each also keeps the shape and body it was made from, so an unedited import is
+exported with every value it had: damping, inertia, object radius, penetration
+depth, quality type, list filters, MOPP code and the rest. An edited object
+keeps the values the edit does not touch. A MOPP tree whose shapes were edited
+loses its code and is written as its child shape.
+
+LU's files are Y-up and Blender is Z-up. The add-on does not turn the axes: up
+in the game is +Y in Blender.
 
 ### Hand-authoring collision
 
@@ -64,6 +72,8 @@ Best for brick models, furniture, simple props.
 1. Add a **Cube** or other mesh in Blender
 2. Scale it to match the collision volume you want
 3. In **Properties > Object > HKX Collision**, set **Shape Type** to "Box" (or Sphere, Capsule, etc.)
+   The size of the mesh is the size of the shape. Capsules and cylinders run along the object's Z axis;
+   a capsule's round ends come on top of the mesh's length
 4. Check **Rigid Body Root**
 5. Set friction/restitution as needed
 6. **File > Export > Havok HKX**
@@ -86,7 +96,7 @@ Best for large scenes, complex objects that need both precise and approximate co
    - Some children can be **Box** (simple walls, platforms)
    - Some can be **Convex Hull** (irregular but convex shapes)
    - Some can be **Triangle Mesh** (complex terrain)
-3. Position children using normal Blender transforms
+3. Position, rotate and scale children using normal Blender transforms
 4. Check **Rigid Body Root** on the parent Empty
 5. Export — children become child shapes in the HKX hierarchy
 
@@ -99,11 +109,11 @@ Right-click any object in the 3D viewport for the **HKX Shape** menu to quickly 
 Select any object and open **Properties > Object > HKX Collision** to configure:
 
 - **Shape Type** — what Havok shape this object represents
-- **Convex Radius** — padding around the shape surface (Havok uses this for collision margin)
+- **Convex Radius** — padding around the shape surface (Havok uses this for collision margin). Spheres and capsules have none: their radius is the size of the mesh
 - **Rigid Body Root** — marks this as the top of a rigid body hierarchy
-- **Motion Type** — Fixed (static), Dynamic (simulated), or Keyframed (animated)
+- **Motion Type** — Fixed (static), Dynamic (simulated), or Keyframed (animated). Dynamic is exported as Sphere Inertia or Box Inertia, whichever fits the shape, as the client does
 - **Mass** — mass in kg (0 = static/infinite mass, which is most LU objects)
-- **Friction / Restitution** — surface physics material
+- **Friction / Restitution** — surface physics material. LU uses friction 0, 0.5 and 1.5, and restitution 0.4
 - **Collision Filter** — bitfield for collision layer/group filtering
 
 ### Exporting
@@ -174,6 +184,13 @@ The `hkx` package does not need Blender, so its tests run with plain Python:
 
 ```
 python -m unittest discover -s tests -v
+```
+
+The import and export tests run in Blender. With folders after `--`, they also
+import and export every file below them and list each field that differs:
+
+```
+blender -b --factory-startup --python tests/blender_test.py -- path/to/res/physics
 ```
 
 Set `LU_HKX_CORPUS` to an `hkx-corpus.tsv` listing (one row per file, with an

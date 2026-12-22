@@ -44,6 +44,35 @@ class MotionType(IntEnum):
     Character = 7
 
 
+# Havok 4.5 to 6.5 number the motion types differently (FIXED is 7 there): two
+# "stabilized" kinds sat between the others. The item names are the class
+# table's; the client turns the two into the plain kinds when it loads such a
+# file (0x00ab4c00).
+_MOTION_ITEMS: dict[str, MotionType] = {
+    "MOTION_INVALID": MotionType.Invalid,
+    "MOTION_DYNAMIC": MotionType.Dynamic,
+    "MOTION_SPHERE_INERTIA": MotionType.SphereInertia,
+    "MOTION_STABILIZED_SPHERE_INERTIA": MotionType.SphereInertia,
+    "MOTION_BOX_INERTIA": MotionType.BoxInertia,
+    "MOTION_STABILIZED_BOX_INERTIA": MotionType.BoxInertia,
+    "MOTION_KEYFRAMED": MotionType.Keyframed,
+    "MOTION_FIXED": MotionType.Fixed,
+    "MOTION_THIN_BOX_INERTIA": MotionType.ThinBoxInertia,
+    "MOTION_CHARACTER": MotionType.Character,
+}
+
+
+def motion_type(value: int, items: Optional[dict]) -> MotionType:
+    """A file's motion.type as the 7.1 MotionType. `items` is the enum of the
+    file's own Havok version (value -> item name), None if not known."""
+    if items:
+        return _MOTION_ITEMS.get(items.get(value), MotionType.Invalid)
+    try:
+        return MotionType(value)
+    except ValueError:
+        return MotionType.Invalid
+
+
 # Shape class name to ShapeType mapping
 SHAPE_CLASS_MAP: dict[str, ShapeType] = {
     "hkpBoxShape": ShapeType.Box,
@@ -200,7 +229,7 @@ class ShapeInfo:
 
 @dataclass
 class MaterialInfo:
-    response_type: int = 0
+    response_type: int = 1  # RESPONSE_SIMPLE_CONTACT, as every LU body; 0 is RESPONSE_INVALID
     friction: float = 0.5
     restitution: float = 0.4
     rolling_friction_multiplier: float = 0.0

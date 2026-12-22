@@ -454,10 +454,8 @@ class _HkxReader:
         rb.uid = self._int(F("uid"), 0xFFFFFFFF)
 
         m = rb.motion
-        try:
-            m.type = MotionType(self._int(F("motion.type")))
-        except ValueError:
-            m.type = MotionType.Invalid
+        f = F("motion.type")
+        m.type = motion_type(self._int(f), f.member.enum if f else None)
         m.deactivation_integrate_counter = self._int(F("motion.deactivationIntegrateCounter"))
         f = F("motion.deactivationNumInactiveFrames")
         if self._fits(f):
