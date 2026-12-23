@@ -3,6 +3,12 @@ name: Nightly
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', LICENSE]
+
+# One at a time, and never stopped half way through publishing.
+concurrency:
+  group: nightly
+  cancel-in-progress: false
 
 permissions:
   contents: write
