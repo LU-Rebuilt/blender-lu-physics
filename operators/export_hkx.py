@@ -183,9 +183,9 @@ def _child_shapes(obj: bpy.types.Object, scale: Matrix) -> tuple[list[ShapeInfo]
 _children_of: dict[str, list[bpy.types.Object]] = {}
 
 
-def _find_children():
+def _find_children(objects):
     _children_of.clear()
-    for obj in bpy.data.objects:
+    for obj in objects:
         if obj.parent and obj.hkx.shape_type != "NONE":
             _children_of.setdefault(obj.parent.name_full, []).append(obj)
     for children in _children_of.values():
@@ -387,10 +387,10 @@ def _build_rigid_body(obj: bpy.types.Object) -> tuple[RigidBodyInfo | None, dict
     returns the physics system it was imported from, if any."""
     hkx = obj.hkx
     src = _source(obj)
-    body_src = unpack(hkx.body_source) if src else None
+    body_src = unpack(hkx.body_source)  # also when the shape was given another type
     world = obj.matrix_world
     place = unflat(src["place"]) if src else Matrix()
-    in_place = body_src is not None and same(world, unflat(body_src["world"]))
+    in_place = src is not None and body_src is not None and same(world, unflat(body_src["world"]))
     moved = world @ place.inverted()
     if in_place or (src and is_rigid(moved)):
         shape, unedited = _build_shape(obj, unflat(src["local"]), src)
@@ -505,15 +505,18 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
             self.report({"WARNING"}, "No objects marked as HKX rigid body roots")
             return {"CANCELLED"}
 
-        _find_children()
+        _find_children(context.scene.objects)  # not ones that were unlinked from the scene
 
         # Build rigid bodies, in the physics systems they came from
         rigid_bodies = []
         systems = {}
+        skipped = []
         try:
             for obj in roots:
                 rb, system = _build_rigid_body(obj)
-                if rb:
+                if not rb:
+                    skipped.append(obj.name)
+                else:
                     rigid_bodies.append(rb)
                     systems.setdefault(system["index"] if system else 0, (system, []))[1].append(rb)
         except HkxWriteError as e:
@@ -521,7 +524,7 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
             return {"CANCELLED"}
 
         if not rigid_bodies:
-            self.report({"ERROR"}, "No valid shapes to export")
+            self.report({"ERROR"}, "No valid shapes to export: " + ", ".join(skipped))
             return {"CANCELLED"}
         _share_equal_shapes(rigid_bodies)
 
@@ -547,6 +550,8 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
         if _has_bare_mopp(rigid_bodies):
             # MOPP code cannot be built here; the writer puts the child in the tree's place
             msg += "; new or edited MOPP trees were written as their child shapes"
+        if skipped:
+            self.report({"WARNING"}, "Not exported, because they have no shape: " + ", ".join(skipped))
         self.report({"INFO"}, msg)
         return {"FINISHED"}
 

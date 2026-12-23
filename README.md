@@ -56,7 +56,8 @@ Each also keeps the shape and body it was made from, so an unedited import is
 exported with every value it had: damping, inertia, object radius, penetration
 depth, quality type, list filters, MOPP code and the rest. An edited object
 keeps the values the edit does not touch. A MOPP tree whose shapes were edited
-loses its code and is written as its child shape.
+loses its code and is written as its child shape. Scaling a moving body does not
+change its inertia, which stays as imported.
 
 LU's files are Y-up and Blender is Z-up. The add-on does not turn the axes: up
 in the game is +Y in Blender.

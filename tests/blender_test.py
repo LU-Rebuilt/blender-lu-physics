@@ -239,6 +239,36 @@ class Shapes(unittest.TestCase):
         root.children[0].scale.z *= 2
         self.vec(bodies_of(export())[0].shape.children[0].half_extents, (1, 2, 6))
 
+    def test_other_shape_type_keeps_the_body(self):
+        body = RigidBodyInfo(name="b", shape=ShapeInfo(type=ShapeType.Box, radius=0.05, half_extents=Vec4(1, 2, 3, 0)),
+                             quality_type=4, allowed_penetration_depth=0.33)
+        body.motion.type = MotionType.BoxInertia
+        body.motion.inertia_and_mass_inv = Vec4(1, 2, 3, 0.5)
+        body.motion.motion_state.linear_damping = 0.7
+        body.motion.motion_state.transform.translation = Vec4(0, 5, 0, 0)
+        load(body)
+        root = next(o for o in bpy.data.objects if o.hkx.is_rigid_body_root)
+        root.hkx.shape_type = "CONVEX"
+        b, = bodies_of(export())
+        self.assertEqual(b.shape.type, ShapeType.ConvexVertices)
+        self.assertAlmostEqual(b.motion.motion_state.linear_damping, 0.7, places=5)
+        self.assertEqual(b.quality_type, 4)
+        self.assertAlmostEqual(b.allowed_penetration_depth, 0.33, places=5)
+        self.vec(b.motion.inertia_and_mass_inv, (1, 2, 3))
+        self.vec(b.motion.motion_state.transform.translation, (0, 5, 0))
+
+    def test_objects_outside_the_scene_are_left_out(self):
+        bpy.ops.object.empty_add()
+        parent = bpy.context.active_object
+        parent.hkx.shape_type, parent.hkx.is_rigid_body_root = "LIST", True
+        kids = [cube("BOX", (1, 1, 1), False), cube("BOX", (2, 2, 2), False), cube("BOX", (3, 3, 3), False)]
+        for k in kids:
+            k.parent = parent
+        for collection in list(kids[1].users_collection):
+            collection.objects.unlink(kids[1])
+        shapes = bodies_of(export())[0].shape.children
+        self.assertEqual([round(s.half_extents.x) for s in shapes], [1, 3])
+
     def test_edited_mopp_drops_its_code(self):
         mesh = ShapeInfo(type=ShapeType.SimpleContainer, triangles=[Triangle(0, 1, 2)],
                          plane_equations=[Vec4(), Vec4(1, 0, 0, 0), Vec4(0, 1, 0, 0)])
