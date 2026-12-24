@@ -42,7 +42,7 @@ jobs:
       - name: Package add-on
         run: |
           mkdir -p dist/lu_physics
-          cp -r __init__.py blender_manifest.toml hkx/ operators/ panels/ dist/lu_physics/
+          cp -r __init__.py blender_manifest.toml LICENSE hkx/ operators/ panels/ dist/lu_physics/
           # Clean up pycache
           find dist/ -name '__pycache__' -type d -exec rm -rf {} + 2>/dev/null || true
           find dist/ -name '*.pyc' -delete 2>/dev/null || true

@@ -198,3 +198,12 @@ Set `LU_HKX_CORPUS` to an `hkx-corpus.tsv` listing (one row per file, with an
 `abs_path` column) to also read every LU packfile and tagged file in it and
 write its physics back.
 
+## License and credit
+
+Copyright (C) 2026 [the LU-Rebuilt contributors](https://github.com/LU-Rebuilt). Free software under the [GNU General Public License, version 3 or later](LICENSE): use it, change it and pass it on, but keep the copyright line and the license, say what you changed, and offer the source code. What you make with it is yours; the license is about the program, not about your mods.
+
+You do not have to name us anywhere else. If you would like to:
+
+> Made with [LU Physics for Blender](https://github.com/LU-Rebuilt/blender-lu-physics) by the LU-Rebuilt contributors
+
+LEGO and LEGO Universe are trademarks of the LEGO Group. This project is not affiliated with or endorsed by the LEGO Group, NetDevil or Gazillion Entertainment. The game's own files are not covered by this license.

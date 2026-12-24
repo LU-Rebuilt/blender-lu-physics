@@ -6,6 +6,9 @@ name = "LU Physics"
 tagline = "Havok collision authoring for LEGO Universe"
 maintainer = "LU-Rebuilt"
 type = "add-on"
+license = ["SPDX:GPL-3.0-or-later"]
+copyright = ["2026 the LU-Rebuilt contributors"]
+website = "https://github.com/LU-Rebuilt/blender-lu-physics"
 
 blender_version_min = "3.1.0"
 
