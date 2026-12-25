@@ -6,6 +6,8 @@ Import existing HKX files as editable Blender objects, hand-author collision sha
 
 Requires **Blender 3.1** or newer (compatible with [LU Toolbox](https://github.com/Squareville/lu-toolbox)).
 
+![The collision of a tree in Blender, with its rigid body in the HKX Collision panel](docs/images/blender.png)
+
 ## Install
 
 1. Download `lu_physics.zip` from the [latest release](https://github.com/LU-Rebuilt/blender-lu-physics/releases/latest)
