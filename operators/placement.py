@@ -9,6 +9,12 @@ import numpy
 from mathutils import Matrix
 
 
+# LU's files are Y-up, Blender is Z-up. FROM_GAME turns the game's axes to
+# Blender's, as LU Toolbox does: (x, y, z) becomes (x, -z, y).
+FROM_GAME = Matrix(((1, 0, 0, 0), (0, 0, -1, 0), (0, 1, 0, 0), (0, 0, 0, 1)))
+TO_GAME = FROM_GAME.transposed()
+
+
 def flat(m: Matrix) -> list[float]:
     """A 4x4 matrix as 16 numbers, row by row."""
     return [x for row in m for x in row]

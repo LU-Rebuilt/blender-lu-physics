@@ -61,8 +61,13 @@ keeps the values the edit does not touch. A MOPP tree whose shapes were edited
 loses its code and is written as its child shape. Scaling a moving body does not
 change its inertia, which stays as imported.
 
-LU's files are Y-up and Blender is Z-up. The add-on does not turn the axes: up
-in the game is +Y in Blender.
+LU's files are Y-up and Blender is Z-up. The add-on turns the axes on import and
+back on export, the same way as LU Toolbox: (x, y, z) in the game is (x, -z, y)
+in Blender.
+
+Version 1.0 did not turn them. What it imported into a saved `.blend` is still
+exported correctly. For collision made by hand in such a scene, choose
+**Up Axis: Y** when exporting.
 
 ### Hand-authoring collision
 
@@ -125,6 +130,7 @@ Select any object and open **Properties > Object > HKX Collision** to configure:
 
 Options:
 - **Scope**: Selected objects only, entire scene, or active collection
+- **Up Axis**: Z, or Y for collision made by hand with version 1.0
 
 The exporter finds all objects marked as **Rigid Body Root**, builds their shape hierarchies from the Blender parent-child relationships, and writes a Havok 7.1 binary packfile.
 

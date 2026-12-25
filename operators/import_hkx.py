@@ -28,7 +28,7 @@ from mathutils import Matrix, Vector
 from ..hkx import read_hkx
 from ..hkx.stored import pack
 from ..hkx.types import ShapeInfo, ShapeType, RigidBodyInfo, PhysicsSystemInfo, MotionType, Transform
-from .placement import flat, own_local, mesh_digest
+from .placement import FROM_GAME, flat, own_local, mesh_digest
 
 
 def _hk_transform_to_matrix(t: Transform) -> Matrix:
@@ -172,7 +172,7 @@ def _create_shape_object(shape: ShapeInfo, collection: bpy.types.Collection,
     hkx.source = pack({
         "shape": shape, "kind": kind, "radius": hkx.radius, "children": len(shape.children),
         "filter": child_filter, "place": flat(place), "local": flat(own_local(obj)),
-        "mesh": mesh_digest(obj)})
+        "mesh": mesh_digest(obj), "upright": True})
 
     # Recurse into children
     filters = shape.child_collision_filter_infos
@@ -198,8 +198,9 @@ def _import_rigid_body(rb: RigidBodyInfo, collection: bpy.types.Collection, orde
     hkx.motion_type = MOTION_TYPE_IDS[rb.motion.type]
     hkx.mass = rb.mass
 
-    # Apply rigid body transform
-    root.matrix_basis = _hk_transform_to_matrix(rb.motion.motion_state.transform) @ root.matrix_basis
+    # Apply rigid body transform, and stand the game's up axis upright. The
+    # objects below stay in the game's axes, turned by this one.
+    root.matrix_basis = FROM_GAME @ _hk_transform_to_matrix(rb.motion.motion_state.transform) @ root.matrix_basis
     hkx.body_source = pack({
         "body": rb, "mass": hkx.mass, "world": flat(own_local(root)),
         "system": {"index": system_index, "name": system.name, "user_data": system.user_data,

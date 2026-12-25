@@ -22,6 +22,11 @@
 # hkpConvexTransformShape or hkpTransformShape around it. Scale goes into the
 # shape's own numbers.
 #
+# Axes: files are Y-up, the scene is Z-up. An imported object's own axes are the
+# game's, and its root stands turned in the scene. The axes of an object made
+# by hand are Blender's: its mesh and its place are both turned, so that one
+# without a rotation has none in the file either.
+#
 # An imported object keeps the shape it was made from. As long as neither the
 # object nor its mesh was edited, that shape is written back as it was.
 
@@ -43,7 +48,7 @@ from ..hkx.types import (
 )
 from ..hkx.writer import write_hkx, HkxWriteError
 from .import_hkx import MOTION_TYPE_IDS
-from .placement import is_rigid, mesh_digest, own_local, same, split, unflat
+from .placement import FROM_GAME, TO_GAME, is_rigid, mesh_digest, own_local, same, split, unflat
 
 _TRANSFORM_TYPES = (ShapeType.Transform, ShapeType.ConvexTransform, ShapeType.ConvexTranslate)
 # hkpConvexTranslateShape and hkpConvexTransformShape hold only these
@@ -74,9 +79,34 @@ def _bounds(points) -> tuple[Vector, Vector]:
     return (hi - lo) / 2, (hi + lo) / 2
 
 
+# Whether the root being exported is from a scene that is Y-up like the game,
+# as the add-on made them up to version 1.0
+_y_up_scene = False
+
+
+def _by_hand(obj: bpy.types.Object) -> bool:
+    """Whether the object's own axes are Blender's and not the game's."""
+    return not _y_up_scene and not obj.hkx.source
+
+
+def _game_place(obj: bpy.types.Object, m: Matrix, parent: bpy.types.Object | None) -> Matrix:
+    """m, the object's place under its parent or in the scene, in the game's axes."""
+    if not _y_up_scene and (parent is None or _by_hand(parent)):
+        m = TO_GAME @ m
+    return m @ FROM_GAME if _by_hand(obj) else m
+
+
+def _points(obj: bpy.types.Object) -> list[Vector]:
+    """The mesh's vertices in the object's own space, in the game's axes."""
+    if obj.type != "MESH":
+        return []
+    turn = TO_GAME if _by_hand(obj) else Matrix()
+    return [turn @ v.co for v in obj.data.vertices]
+
+
 def _object_bounds(obj: bpy.types.Object) -> tuple[Vector, Vector]:
-    """Half extents and center in the object's own space."""
-    return _bounds([v.co for v in obj.data.vertices] if obj.type == "MESH" else [])
+    """Half extents and center of _points."""
+    return _bounds(_points(obj))
 
 
 def _is_diagonal(m: Matrix) -> bool:
@@ -144,7 +174,7 @@ def _build_mesh_shape(obj: bpy.types.Object, scale: Matrix, shape: ShapeInfo) ->
         bm = bmesh.new()
         bm.from_mesh(obj.data)
         bmesh.ops.triangulate(bm, faces=bm.faces)
-        shape.plane_equations = [_vec4(scale @ v.co) for v in bm.verts]
+        shape.plane_equations = [_vec4(scale @ p) for p in _points(obj)]
         for f in bm.faces:
             a, b, c = (v.index for v in f.verts)
             # A mirrored mesh needs the other winding to keep its outside out
@@ -168,7 +198,7 @@ def _child_shapes(obj: bpy.types.Object, scale: Matrix) -> tuple[list[ShapeInfo]
     shapes, filters, unedited = [], [], True
     for child in _tagged_children(obj):
         src = _source(child)
-        local = own_local(child)
+        local = _game_place(child, own_local(child), obj)
         shape, child_unedited = _build_shape(child, local if same(scale, Matrix()) else scale @ local, src)
         if shape is None:
             continue
@@ -251,7 +281,10 @@ def _build_leaf(obj: bpy.types.Object, m: Matrix, old: ShapeInfo | None) -> Shap
                      ShapeInfo(type=ShapeType.Sphere, class_name="hkpSphereShape", radius=size, user_data=user_data))
 
     if st in ("CAPSULE", "CYLINDER"):
-        # Along local Z. The end points hold the place, so no transform is needed.
+        # Along the object's Z axis. The end points hold the place, so no transform is needed.
+        if _by_hand(obj):
+            m = m @ TO_GAME
+            half, center = _bounds([v.co for v in obj.data.vertices] if obj.type == "MESH" else [])
         size = max(half.x * m.col[0].xyz.length, half.y * m.col[1].xyz.length)
         ends = [m @ (center + Vector((0, 0, z))) for z in (-half.z, half.z)]
         if st == "CAPSULE":
@@ -265,7 +298,7 @@ def _build_leaf(obj: bpy.types.Object, m: Matrix, old: ShapeInfo | None) -> Shap
                          perpendicular1=_vec4(side), perpendicular2=_vec4(axis.cross(side)))
 
     if st == "CONVEX":
-        points = [scale @ v.co for v in obj.data.vertices] if obj.type == "MESH" else []
+        points = [scale @ p for p in _points(obj)]
         return _wrap(rigid, replace(_build_convex_shape(points, radius), user_data=user_data))
 
     # MESH
@@ -297,10 +330,10 @@ def _build_container(obj: bpy.types.Object, m: Matrix, src: dict | None) -> tupl
             if not unedited and shape.type in _CONVEX_TYPES:
                 shape.radius = children[0].radius
             return shape, in_place and unedited
-        return _build_shape(tagged[0], m @ own_local(tagged[0]), _source(tagged[0]))[0], False
+        return _build_shape(tagged[0], m @ _game_place(tagged[0], own_local(tagged[0]), obj), _source(tagged[0]))[0], False
 
     if old is not None and old.type in _TRANSFORM_TYPES:  # given more children since
-        old = None
+        old, in_place = None, False  # a new list, which needs the place put around it
     children, filters, unedited = _child_shapes(obj, scale)
     if not children:
         return None, False
@@ -382,15 +415,20 @@ def _set_defaults(rb: RigidBodyInfo, mass: float):
         rb.allowed_penetration_depth = min(0.2 * 2 * min(half), 0.1)
 
 
-def _build_rigid_body(obj: bpy.types.Object) -> tuple[RigidBodyInfo | None, dict | None]:
+def _build_rigid_body(obj: bpy.types.Object, y_up: bool) -> tuple[RigidBodyInfo | None, dict | None]:
     """Build a RigidBodyInfo from an object marked as rigid body root. Also
-    returns the physics system it was imported from, if any."""
+    returns the physics system it was imported from, if any. y_up: the scene
+    of an object made by hand is Y-up. Imported ones know it themselves."""
+    global _y_up_scene
     hkx = obj.hkx
     src = _source(obj)
+    kept = unpack(hkx.source)
+    _y_up_scene = not kept.get("upright") if kept else y_up
     body_src = unpack(hkx.body_source)  # also when the shape was given another type
     world = obj.matrix_world
     place = unflat(src["place"]) if src else Matrix()
     in_place = src is not None and body_src is not None and same(world, unflat(body_src["world"]))
+    world = _game_place(obj, world, None)
     moved = world @ place.inverted()
     if in_place or (src and is_rigid(moved)):
         shape, unedited = _build_shape(obj, unflat(src["local"]), src)
@@ -487,6 +525,16 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
         default="SCENE",
     )
 
+    up_axis: EnumProperty(
+        name="Up Axis",
+        description="Which way is up in the scene. Imported objects know it themselves",
+        items=[
+            ("Z", "Z (Blender)", "Up is Blender's up. The file gets the game's axes"),
+            ("Y", "Y (made with 1.0)", "For collision made by hand in a Y-up scene, as version 1.0 of the add-on needed"),
+        ],
+        default="Z",
+    )
+
     def execute(self, context):
         # Gather rigid body root objects
         if self.export_scope == "SELECTED":
@@ -513,7 +561,7 @@ class HKX_OT_Export(bpy.types.Operator, ExportHelper):
         skipped = []
         try:
             for obj in roots:
-                rb, system = _build_rigid_body(obj)
+                rb, system = _build_rigid_body(obj, self.up_axis == "Y")
                 if not rb:
                     skipped.append(obj.name)
                 else:

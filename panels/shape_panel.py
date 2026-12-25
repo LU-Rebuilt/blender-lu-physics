@@ -132,14 +132,14 @@ class HKX_PT_ShapePanel(bpy.types.Panel):
         if hkx.shape_type == "NONE":
             return
 
-        layout.separator()
-        box = layout.box()
-        box.label(text="Shape", icon="MESH_CUBE")
-
-        if hkx.shape_type in ("BOX", "CYLINDER", "CONVEX", "MESH"):
-            box.prop(hkx, "radius")
-        elif hkx.shape_type in ("SPHERE", "CAPSULE"):
-            box.label(text="Radius: the size of the mesh")
+        if hkx.shape_type not in ("LIST", "MOPP"):  # those have no size of their own
+            layout.separator()
+            box = layout.box()
+            box.label(text="Shape", icon="MESH_CUBE")
+            if hkx.shape_type in ("SPHERE", "CAPSULE"):
+                box.label(text="Radius: the size of the mesh")
+            else:
+                box.prop(hkx, "radius")
 
         layout.separator()
         box = layout.box()
