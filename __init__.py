@@ -19,7 +19,7 @@
 bl_info = {
     "name": "LU Physics",
     "author": "LU-Rebuilt",
-    "version": (1, 0, 0),
+    "version": (1, 1, 0),
     "blender": (3, 1, 0),
     "location": "File > Import/Export, Properties > Object > HKX Collision",
     "description": "Havok collision authoring for LEGO Universe",

@@ -51,6 +51,16 @@ jobs:
       - name: Generate release notes
         id: notes
         run: |
+          CURRENT_TAG="${GITHUB_REF#refs/tags/}"
+          git fetch -q --force --tags  # checkout leaves the tag without its message
+          TAG_MSG=$(git tag -l --format='%(contents)' "$CURRENT_TAG")
+
+          # A tag with notes of its own needs no list of commits
+          if [ "$(echo "$TAG_MSG" | wc -l)" -gt 3 ]; then
+            { echo 'NOTES<<NOTES_EOF'; echo "$TAG_MSG"; echo 'NOTES_EOF'; } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           # Find previous tag
           PREV_TAG=$(git tag --sort=-creatordate | grep '^v' | head -2 | tail -1)
           if [ -z "$PREV_TAG" ] || [ "$PREV_TAG" = "${GITHUB_REF#refs/tags/}" ]; then
